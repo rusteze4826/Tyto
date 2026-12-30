@@ -20,7 +20,7 @@ use crate::look::{self, dress, Look};
 use crate::media::{self, Cmd, Song};
 use crate::corner::Corner;
 use crate::slider::{Slider, THICK};
-use crate::{desk, fault, state};
+use crate::{desk, fault, genre, state};
 use smooth_compose::glass::{self, fade, go, ui_color};
 use smooth_compose::parts::{glide, Frame, Marquee, Wave};
 use smooth_compose::play::{Away, Carrier};
@@ -69,6 +69,10 @@ pub const RELOAD: u32 = WM_APP + 3;
 pub const BUSY: u32 = WM_APP + 4;
 const SONG: u32 = WM_APP + 5;
 const LOOKS: u32 = WM_APP + 6;
+/// More is known about an artist.
+const KIND: u32 = WM_APP + 7;
+/// The PC has begun to make a sound, or it no longer does.
+const HEARS: u32 = WM_APP + 8;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const T_TICK: usize = 1;
@@ -620,6 +624,8 @@ struct Wishes {
     edges: bool,
     rgb: bool,
     vinyl: bool,
+    /// The kind of music may be asked for.
+    genre: bool,
 }
 impl Wishes {
     fn read() -> Wishes {
@@ -630,7 +636,7 @@ impl Wishes {
             _ => v,
         };
         let [glow, player, centre, strip, edges] = SWITCHES.map(|k| state::unless_off(&v, k));
-        Wishes { glow, player, centre, strip, edges, rgb: v[TONES].as_str() == Some("rgb"), vinyl: v[SHAPE].as_str() == Some("vinyl") }
+        Wishes { glow, player, centre, strip, edges, rgb: v[TONES].as_str() == Some("rgb"), vinyl: v[SHAPE].as_str() == Some("vinyl"), genre: state::on(&v, genre::SWITCH) }
     }
 }
 struct Music {
@@ -665,8 +671,11 @@ struct Music {
     /// What they wear of the cover, and how much of it.
     album: ([Color; 5], f32),
     last: Instant,
+    even: Even,
     ticks: u32,
     running: bool,
+    /// Only whether there is any sound is listened for.
+    door: bool,
     /// The wheel or the icons need the room.
     busy: bool,
     /// Smooth's bar is out and shows the music itself. Two of them would be one too many.
@@ -690,6 +699,33 @@ struct Music {
     down: Option<usize>,
     masked: Option<(u8, i32)>,
     cmd: Sender<Cmd>,
+}
+/// The screen shows its pictures evenly, but we are woken for them now a little sooner and now a little later. What moves
+/// by the clock on the wall would tremble by that much, so it moves by the clock of the screen, and what is left over is made
+/// up for so slowly that nobody sees it.
+#[derive(Default)]
+struct Even {
+    usual: f32,
+    owed: f32,
+    off: u32,
+}
+impl Even {
+    fn step(&mut self, dt: f32) -> f32 {
+        if (dt - self.usual).abs() > self.usual * 0.45 {
+            // One was missed, or the screen has another pace by now.
+            self.off += 1;
+            if self.off > 6 {
+                (self.usual, self.owed, self.off) = (dt, 0.0, 0);
+            }
+            return dt;
+        }
+        self.off = 0;
+        self.usual += (dt - self.usual) * 0.02;
+        self.owed += dt - self.usual;
+        let back = (self.owed * 0.08).clamp(-0.06 * self.usual, 0.06 * self.usual);
+        self.owed -= back;
+        self.usual + back
+    }
 }
 thread_local!(static MUSIC: RefCell<Option<Music>> = const { RefCell::new(None) });
 fn with(f: impl FnOnce(&mut Music) -> Result<()>) {
@@ -795,6 +831,11 @@ impl Music {
     fn playing(&self) -> bool {
         self.song.as_ref().is_some_and(|s| s.playing)
     }
+    /// And it can be heard here, not only on the phone or the television that the player steers. The light, the bar and the whole
+    /// screen are for that alone; the small player still shows what plays, since its keys work there too.
+    fn audible(&self) -> bool {
+        self.playing() && media::sounds()
+    }
 
     // ---- What there is to see ----
     /// Looks whether the screens are free. That they are not counts at once; that they are, once it has lasted.
@@ -829,7 +870,10 @@ impl Music {
         Ok(())
     }
     fn decide(&mut self) -> Result<()> {
-        let (m, playing, saving, was) = (self.look.motion, self.playing(), saving(), self.screens[0].lit);
+        if !self.running && self.playing() {
+            media::doubt();
+        }
+        let (m, playing, saving, was) = (self.look.motion, self.audible(), saving(), self.screens[0].lit);
         for i in 0..self.screens.len() {
             let whole = i == 0 && self.mode == Mode::Centre;
             let mut lit = self.wishes.glow && playing && self.screens[i].free && !saving && shines(self.wishes.edges, whole);
@@ -866,7 +910,7 @@ impl Music {
             self.timer(T_SHY, Duration::from_millis(60));
         }
         self.hang(want && !near, was, near)?;
-        let shown = playing || self.paused.is_some_and(|t| t.elapsed() < PAUSED);
+        let shown = self.playing() || self.paused.is_some_and(|t| t.elapsed() < PAUSED);
         let here = self.here() && shown;
         match self.mode {
             Mode::Away if here => self.come(self.small())?,
@@ -1043,7 +1087,13 @@ impl Music {
     }
     /// Listens and moves only while there is something to see that dances.
     fn hear(&mut self) -> Result<()> {
-        let want = self.playing() && !self.look.motion.reduced && !saving() && (self.mode != Mode::Away || self.strip.on || self.screens.iter().any(|s| s.lit));
+        let seen = self.mode != Mode::Away || self.strip.on || self.screens.iter().any(|s| s.lit);
+        let want = self.audible() && !self.look.motion.reduced && !saving() && seen;
+        // Otherwise somebody only minds the door: until there is something to hear, and that it goes on where nothing moves.
+        let door = self.playing() && !want && !saving() && (seen || !media::sounds());
+        if door != std::mem::replace(&mut self.door, door) && !want && !self.running {
+            if door { media::listen(false) } else { media::stop_listening() }
+        }
         // The screens set the pace while there is light on one; the bars of the player alone need only a clock.
         if want && !self.strip.on && !self.screens.iter().any(|s| s.lit) {
             self.timer(T_TICK, Duration::from_millis(16));
@@ -1056,9 +1106,9 @@ impl Music {
         self.running = want;
         if want {
             self.last = Instant::now();
-            media::listen();
+            media::listen(true);
         } else {
-            media::stop_listening();
+            if door { media::listen(false) } else { media::stop_listening() }
             self.dj.bands = [0.0; BANDS];
             // The bars lie down softly.
             self.player.wave.set(&self.dj.bands, Duration::from_millis(250))?;
@@ -1132,6 +1182,7 @@ impl Music {
     fn tick(&mut self) -> Result<()> {
         let dt = self.last.elapsed().as_secs_f32().min(0.1);
         self.last = Instant::now();
+        let dt = if self.screens.iter().filter(|s| s.lit).count() < 2 { self.even.step(dt) } else { dt };
         let to = (self.mode == Mode::Centre) as u8 as f32;
         self.full += (to - self.full) * (1.0 - (-dt / if to > self.full { 0.4 } else { 0.16 }).exp());
         if (to - self.full).abs() < 0.008 {
@@ -1172,11 +1223,10 @@ impl Music {
                 }
             }
         }
-        // Every second one more look is made ready, so that none is late when it is wanted; but none that does not suit the song.
-        if self.ticks % 64 == 32 {
-            if let Some(l) = self.dj.likely().find(|l| !self.kit.has(*l)) {
-                self.kit.warm(l);
-            }
+        // One look after the other is made ready, so that none is late when it is wanted; but none that does not suit the song.
+        if self.ticks % 4 == 0 {
+            self.kit.warm(self.dj.likely());
+            self.dj.late = std::array::from_fn(|l| !self.kit.has(l));
         }
         if self.strip.on {
             for (u, v) in self.strip.usual.iter_mut().zip(self.dj.bars) {
@@ -1287,14 +1337,14 @@ impl Music {
     }
     /// Counts how long nobody has touched anything, from when they last did.
     fn arm(&self) {
-        if self.wishes.centre && self.mode == Mode::Rest && self.playing() && self.screens[0].free {
+        if self.wishes.centre && self.mode == Mode::Rest && self.audible() && self.screens[0].free {
             self.timer(T_CENTRE, SIT_BACK.saturating_sub(untouched()).max(Duration::from_millis(500)));
         } else {
             self.stop(T_CENTRE);
         }
     }
     fn sat_back(&mut self) -> Result<()> {
-        if self.mode != Mode::Rest || untouched() < SIT_BACK || !self.here() || !self.playing() {
+        if self.mode != Mode::Rest || untouched() < SIT_BACK || !self.here() || !self.audible() {
             self.arm();
             return Ok(());
         }
@@ -1677,9 +1727,13 @@ impl Music {
             }
             if was.as_ref().is_none_or(|w| w.title != now.title) {
                 media::anew();
+                self.dj.likes = genre::NONE;
                 self.dj.anew(now.set);
                 self.strip.news = Some(Instant::now());
                 self.hide_cover(Duration::from_millis(160))?;
+            }
+            if was.as_ref().is_none_or(|w| w.title != now.title || w.by != now.by) {
+                self.wonder();
             }
             if new {
                 self.tint(was.is_some())?;
@@ -1698,6 +1752,22 @@ impl Music {
         }
         self.decide()?;
         self.tell()
+    }
+    /// Asks what kind of music this artist makes. The answer comes when it comes; until then the ear does without.
+    fn wonder(&mut self) {
+        match self.song.as_ref().and_then(|s| s.by.clone()).filter(|_| self.wishes.genre) {
+            Some(by) => ask(by.to_string()),
+            None => self.dj.likes = genre::NONE,
+        }
+    }
+    fn learn(&mut self) {
+        if let Some((by, likes)) = LEARNED.lock().unwrap().take() {
+            if self.wishes.genre && self.song.as_ref().and_then(|s| s.by.as_deref()) == Some(by.as_str()) {
+                self.dj.likes = likes;
+                #[cfg(feature = "shots")]
+                beat::say(&format!("kind of {by}: {} looks", likes.iter().filter(|l| **l > 0.0).count()));
+            }
+        }
     }
     fn wear(&mut self) -> Result<()> {
         let c = self.own();
@@ -1730,7 +1800,10 @@ impl Music {
         Ok(())
     }
     fn reload(&mut self) -> Result<()> {
-        self.wishes = Wishes::read();
+        let genre = std::mem::replace(&mut self.wishes, Wishes::read()).genre;
+        if genre != self.wishes.genre {
+            self.wonder();
+        }
         if self.player.vinyl != self.wishes.vinyl {
             self.player.press_vinyl(self.wishes.vinyl, self.scale)?;
             if self.mode != Mode::Away {
@@ -1789,6 +1862,23 @@ fn keep(key: &'static str, to: serde_json::Value) {
     });
     let _ = desk.send((key, to));
 }
+/// What was found out last, and about whom.
+static LEARNED: Mutex<Option<(String, genre::Likes)>> = Mutex::new(None);
+/// Asks beside everything else. The first question starts what does it, so there is nothing where nobody wants it.
+fn ask(by: String) {
+    static DESK: std::sync::OnceLock<Sender<String>> = std::sync::OnceLock::new();
+    let desk = DESK.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        media::thread("genre", move || genre::follow(rx, |by, likes| {
+            *LEARNED.lock().unwrap() = Some((by, likes));
+            unsafe {
+                let _ = PostMessageW(Some(HWND(WINDOW.load(Relaxed) as _)), KIND, WPARAM(0), LPARAM(0));
+            }
+        }));
+        tx
+    });
+    let _ = desk.send(by);
+}
 /// Where news of the song go, and the last of them.
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 static LATEST: Mutex<Option<Song>> = Mutex::new(None);
@@ -1838,6 +1928,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let song = LATEST.lock().unwrap().clone();
             with(|w| w.play(song));
         }
+        KIND => with(|w| {
+            w.learn();
+            Ok(())
+        }),
+        HEARS => with(|w| {
+            #[cfg(feature = "shots")]
+            beat::say(&format!("heard here: {}", media::sounds()));
+            w.decide()
+        }),
         RELOAD => with(|w| w.reload()),
         BUSY => with(|w| {
             w.busy = wp.0 != 0;
@@ -1855,7 +1954,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             T_FEEL => w.felt(),
             T_CENTRE => w.sat_back(),
             // Still there, it stays away.
-            T_SHY if w.mode == Mode::Away && w.playing() && w.aim() == 0.0 => Ok(()),
+            T_SHY if w.mode == Mode::Away && w.audible() && w.aim() == 0.0 => Ok(()),
             T_SHY => {
                 w.stop(T_SHY);
                 w.decide()
@@ -1924,6 +2023,9 @@ pub fn run() -> Result<()> {
             let _ = PostMessageW(Some(HWND(WINDOW.load(Relaxed) as _)), SONG, WPARAM(0), LPARAM(0));
         }
     };
+    media::on_sound(|| unsafe {
+        let _ = PostMessageW(Some(HWND(WINDOW.load(Relaxed) as _)), HEARS, WPARAM(0), LPARAM(0));
+    });
     #[cfg(feature = "shots")]
     if let Some(f) = std::env::var_os("TYTO_SONG") {
         *LATEST.lock().unwrap() = Some(media::made_up(&f.to_string_lossy()));
@@ -1977,6 +2079,7 @@ fn session(cmd: Sender<Cmd>) -> Result<bool> {
         let c = &gfx.compositor;
         let common = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
         let kit = Kit::new(&gfx)?;
+    kit.warm([STRIP]);
         let mut all = vec![];
         for at in screens() {
             let (w, h) = (at.right - at.left, at.bottom - at.top);
@@ -2044,7 +2147,7 @@ fn session(cmd: Sender<Cmd>) -> Result<bool> {
         player.press_vinyl(wishes.vinyl, s)?;
         MUSIC.set(Some(Music {
             input, gfx, scale: s, size, screens: all, strip, whole: false, veil, player, mode: Mode::Away, song: None, paused: None, wishes, from: own, to: own, since: Instant::now(),
-            kit, dj: Dj::new(GetTickCount()), full: 0.0, turn: 0.0, round: 0.0, album: (own, 0.0), last: Instant::now(), ticks: 0, running: false, busy: false, pill: false, smooth: None, hold: Instant::now(), held: None, sought: None, sense: Sense::Ready, corner, filling: false, under: false, pointer: POINT::default(), entered: POINT::default(), tracked: false, spot: None, down: None, masked: None, cmd, look,
+            kit, dj: Dj::new(GetTickCount()), full: 0.0, turn: 0.0, round: 0.0, album: (own, 0.0), last: Instant::now(), even: Even::default(), ticks: 0, running: false, door: false, busy: false, pill: false, smooth: None, hold: Instant::now(), held: None, sought: None, sense: Sense::Ready, corner, filling: false, under: false, pointer: POINT::default(), entered: POINT::default(), tracked: false, spot: None, down: None, masked: None, cmd, look,
         }));
         with(|m| m.see(false));
         let _ = PostMessageW(Some(input), SONG, WPARAM(0), LPARAM(0));
@@ -2096,6 +2199,23 @@ fn session(cmd: Sender<Cmd>) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Woken now early and now late, it still moves evenly, stays with the clock, and follows when the screen changes its pace.
+    #[test]
+    fn it_moves_by_the_clock_of_the_screen() {
+        let (mut e, mut real, mut shown, mut worst) = (Even::default(), 0.0f32, 0.0f32, 0.0f32);
+        for i in 0..3000 {
+            let usual = if i < 2000 { 1.0 / 75.0 } else { 1.0 / 60.0 };
+            // A few thousandths off, and now and then one picture is missed.
+            let dt = usual * if i % 400 == 399 { 2.0 } else { 1.0 + 0.3 * ((i * 7919 % 101) as f32 / 50.0 - 1.0) };
+            let out = e.step(dt);
+            (real, shown) = (real + dt, shown + out);
+            if i > 20 && i % 400 != 399 && !(2000..2020).contains(&i) {
+                worst = worst.max((out / usual - 1.0).abs());
+            }
+        }
+        assert!(worst < 0.16, "{worst}");
+        assert!((real - shown).abs() < 0.05, "{real} {shown}");
+    }
     use smooth_shapes::color::rgb;
     #[test]
     fn the_light_goes_all_the_way_round() {

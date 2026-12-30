@@ -23,10 +23,13 @@ public static class Hlsl {
   // The first is for the corners, the others are the looks and the bar. Each has its length before it.
   public static string All(string from, int looks, string to) {
     using (var w = new BinaryWriter(File.Create(to))) {
-      for (int i = -1; i < looks; i++) { var b = i < 0 ? Make(from, "vs", "vs_5_0") : Make(from, "p" + i, "ps_5_0"); w.Write(b.Length); w.Write(b); }
+      // Several at a time, but never so many that nothing else gets a turn.
+      var all = new byte[looks + 1][]; var how = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) };
+      try { System.Threading.Tasks.Parallel.For(-1, looks, how, i => { all[i + 1] = i < 0 ? Make(from, "vs", "vs_5_0") : Make(from, "p" + i, "ps_5_0"); }); } catch (AggregateException e) { throw e.InnerException; }
+      foreach (var b in all) { w.Write(b.Length); w.Write(b); }
       return "light.bin: " + w.BaseStream.Position + " bytes";
     }
   }
 }
 '@
-try { [Hlsl]::All($from, 79, $to) } catch { if (Test-Path -LiteralPath $to) { Remove-Item -LiteralPath $to }; throw }
+try { [Hlsl]::All($from, 90, $to) } catch { if (Test-Path -LiteralPath $to) { Remove-Item -LiteralPath $to }; throw }

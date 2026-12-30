@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "tyto"
-version = "5.1.2"
+version = "5.2.0"
 dependencies = [
  "serde_json",
  "smooth-compose",

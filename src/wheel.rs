@@ -11,6 +11,7 @@
 //!
 //! Every movement is one of Smooth's own (`compose::play` and `motion` are its files), and all of them run in the compositor.
 //! Between two of them this process sleeps: the edge is a window one pixel wide that Windows sends the pointer to.
+use crate::corner::Corner;
 use crate::files::{Entry, Library, Page, Place};
 use crate::look::Look;
 use crate::scout::{self, Ask, News};
@@ -92,6 +93,13 @@ const ROOM: f32 = 34.0;
 const STAY: Duration = Duration::from_secs(8);
 /// Whoever slips off the wheel and comes right back finds it where it was.
 const SLIP: Duration = Duration::from_secs(4);
+/// How long the pointer is held at the edge before the wheel comes, so that nobody gets it who only passes by or reaches for
+/// something there. A light grows meanwhile, as in the corner of the player. Who has only just slipped off waits less.
+const FEEL: Duration = Duration::from_millis(450);
+const AGAIN: Duration = Duration::from_millis(150);
+const PASS: Duration = Duration::from_millis(110);
+/// Whoever slides along the edge further than this is on the way to somewhere else.
+const SLIDE: f32 = 60.0;
 /// The most steps that are drawn on the way; for more the wheel starts nearer.
 const DRAWN: f32 = 14.0;
 
@@ -224,6 +232,10 @@ struct Wheel {
     screen: (f32, f32),
     _target: DesktopWindowTarget,
     touch: Touch,
+    /// The light at the edge while the pointer is held there; since when and where that is, and whether it is seen yet.
+    corner: Corner,
+    feel: Option<(Instant, f32)>,
+    filling: bool,
     rings: [Ring; 2],
     hub: Layer,
     /// Words need denser glass than the pictures around them.
@@ -385,17 +397,58 @@ impl Wheel {
 
     // ---- The edge ----
     fn touched(&mut self, y: f32) -> Result<()> {
-        if self.open || self.paused || unsafe { GetKeyState(VK_LBUTTON.0 as i32) } < 0 || desk::full_screen() {
+        if self.open || self.paused || desk::full_screen() {
             return Ok(());
         }
-        self.y = self.fit(y / self.scale, &INNER);
-        self.stop(T_IDLE);
-        self.wake();
-        self.touch.at(0.0, y, self.look.motion.bloom())?;
-        self.timer(T_OPEN, Duration::from_millis(30));
-        self.rest(self.look.motion.bloom());
-        // Asked right away, so the answer is there when the wheel is.
-        let _ = self.ask.send(Ask::Files);
+        if self.feel.is_none_or(|(_, from)| (y - from).abs() > SLIDE * self.scale) {
+            self.hush()?;
+            self.feel = Some((Instant::now(), y));
+            self.stop(T_IDLE);
+            self.timer(T_OPEN, Duration::from_millis(30));
+        }
+        Ok(())
+    }
+    fn hush(&mut self) -> Result<()> {
+        if !std::mem::take(&mut self.filling) {
+            return Ok(());
+        }
+        self.rest(self.look.motion.content_in());
+        self.corner.away(self.look.motion.content_in() / 2)
+    }
+    /// The pointer has been at the edge a little longer.
+    fn felt(&mut self) -> Result<()> {
+        let mut c = self.pointer;
+        if !pretending() {
+            unsafe { GetCursorPos(&mut c)? };
+        }
+        let Some((since, y)) = self.feel.filter(|_| c.x <= 1 && !self.open && !self.paused && !desk::full_screen()) else {
+            self.stop(T_OPEN);
+            self.feel = None;
+            return self.hush();
+        };
+        // Something is being drawn there, or clicked.
+        if !pretending() && [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0) {
+            self.feel = Some((Instant::now(), y));
+            return self.hush();
+        }
+        let (held, long) = (since.elapsed(), if self.left.as_ref().is_some_and(|l| l.2.elapsed() < SLIP) { AGAIN } else { FEEL });
+        if held >= long {
+            self.stop(T_OPEN);
+            self.feel = None;
+            self.y = self.fit(y / self.scale, &INNER);
+            self.open()?;
+            self.hush()?;
+            return self.touch.at(0.0, y, self.look.motion.bloom());
+        }
+        if held >= PASS && !self.filling {
+            self.filling = true;
+            self.wake();
+            self.stop(T_REST);
+            self.corner.visual.SetOffset(Vector3 { X: 0.0, Y: y, Z: 0.0 })?;
+            self.corner.fill(long.saturating_sub(held), self.look.motion.content_in())?;
+            // Asked now, so the answer is there when the wheel is.
+            let _ = self.ask.send(Ask::Files);
+        }
         Ok(())
     }
     /// Once everything has come to rest, give back what is not needed.
@@ -1485,12 +1538,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_TIMER => with(|w| match wp.0 {
             T_OPEN => {
                 let _t = Timed("open");
-                w.stop(T_OPEN);
-                let mut c = w.pointer;
-                if !pretending() {
-                    let _ = GetCursorPos(&mut c);
-                }
-                if c.x <= 1 && !w.open && !w.paused { w.open() } else { Ok(()) }
+                w.felt()
             }
             // Not while a hand is on it.
             T_NEAR if w.grab.is_some() => Ok(()),
@@ -1671,7 +1719,8 @@ fn session(first: bool) -> Result<bool> {
         tied.Children()?.InsertAtTop(&words.visual)?;
         label.content.Children()?.InsertAtTop(&tied)?;
         label.pin(&tied, 320.0 * s, 48.0 * s)?;
-        for v in [&sky.cast::<Visual>()?, &touch.visual.cast()?, &rings[1].carrier.visual.cast()?, &rings[0].carrier.visual.cast()?, &label.root.cast()?] {
+        let corner = Corner::new(&gfx, s, look.pal.accent)?;
+        for v in [&sky.cast::<Visual>()?, &corner.visual.cast()?, &touch.visual.cast()?, &rings[1].carrier.visual.cast()?, &rings[0].carrier.visual.cast()?, &label.root.cast()?] {
             root.Children()?.InsertAtTop(v)?;
         }
         let axle = &rings[0].axle;
@@ -1712,7 +1761,7 @@ fn session(first: bool) -> Result<bool> {
         let (to, news) = channel();
         scout::start(asks, to, input, NEWS);
         let mut wheel = Wheel {
-            show, input, gfx, look, scale: s, screen: (w as f32, h as f32), _target: target, touch, rings, hub, cup, glow, dots, frost, back, label, words, said: Default::default(), sky, copies: vec![], soft: false, leaving: None, fresh: false, tracked: false, masked: None,
+            show, input, gfx, look, scale: s, screen: (w as f32, h as f32), _target: target, touch, corner, feel: None, filling: false, rings, hub, cup, glow, dots, frost, back, label, words, said: Default::default(), sky, copies: vec![], soft: false, leaving: None, fresh: false, tracked: false, masked: None,
             library: Library::default(), desk: None, photos: HashMap::new(), begun: !first, pics: HashMap::new(), asked: Default::default(), y: h as f32 / s / 2.0, open: false, top: 0, path: vec![], left: None, grab: None, spun: (Instant::now(), 0), middle: ("", ""), paused: false, spot: Spot::None, down: None, turned: 0.0,
             icons: Icons::Away, used: Instant::now(), hold: Instant::now(), pointer: POINT::default(), told: false, cleared: false, lights: vec![], ask, news,
         };

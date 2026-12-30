@@ -16,6 +16,7 @@ mod ear;
 mod egg;
 mod fault;
 mod files;
+mod genre;
 mod gpu;
 mod health;
 mod host;
@@ -74,7 +75,7 @@ fn main() {
         #[cfg(feature = "shots")]
         (Some("--hear"), _) => media::probe(),
         #[cfg(feature = "shots")]
-        (Some("--light"), Some(to)) => light::pictures(to).is_err() as i32,
+        (Some("--light"), Some(to)) => if std::env::var_os("TYTO_MAKE").is_some() { light::making(to) } else if std::env::var_os("TYTO_FEEL").is_some() { light::feel(to) } else { light::pictures(to) }.is_err() as i32,
         (Some("--look"), _) => {
             scout::run();
             0
@@ -137,7 +138,7 @@ fn main() {
             if watch::running().is_none() {
                 sys::again(&["--watch"], windows::Win32::System::Threading::NORMAL_PRIORITY_CLASS);
             }
-            panel::run(after("--at").and_then(|x| x.parse().ok()), page).is_err() as i32
+            panel::run(panel::place(after("--at")), page).is_err() as i32
         }
     };
     std::process::exit(code);

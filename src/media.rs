@@ -2,7 +2,7 @@
 //! what is not needed here. Windows says when something changes; nothing is asked over and over.
 use crate::ear::{parts, Ear, Heard, BANDS, BARS, HEARD, N};
 use smooth_shapes::color::{self, Color};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,6 +52,8 @@ pub struct Song {
     pub can_seek: bool,
     /// Which set of looks it gets, see `egg.rs`.
     pub set: usize,
+    /// Whose kind of music may be asked about, see `genre.rs`.
+    pub by: Option<Arc<str>>,
 }
 impl Song {
     pub fn now(&self) -> f64 {
@@ -81,7 +83,7 @@ pub enum Cmd {
     Seek(f64),
 }
 
-fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
+pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -265,8 +267,8 @@ impl Drop for Watch {
         let _ = self.session.RemoveTimelinePropertiesChanged(self.tokens[1]);
     }
 }
-type About = (String, String, Option<Arc<Cover>>, usize);
-fn read(s: &Session, (title, artist, cover, set): &About) -> Result<Song> {
+type About = (String, String, Option<Arc<Cover>>, usize, Option<Arc<str>>);
+fn read(s: &Session, (title, artist, cover, set, by): &About) -> Result<Song> {
     let i = s.GetPlaybackInfo()?;
     let (c, t, playing) = (i.Controls()?, s.GetTimelineProperties()?, plays(s));
     let end = t.EndTime()?.Duration as f64 / TICKS - t.StartTime()?.Duration as f64 / TICKS;
@@ -277,7 +279,7 @@ fn read(s: &Session, (title, artist, cover, set): &About) -> Result<Song> {
     Ok(Song {
         title: title.clone(), artist: artist.clone(), cover: cover.clone(), playing,
         position: (t.Position()?.Duration as f64 / TICKS + age).max(0.0), duration: end.max(0.0), at: Instant::now(),
-        can_next: c.IsNextEnabled()?, can_prev: c.IsPreviousEnabled()?, can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0, set: *set,
+        can_next: c.IsNextEnabled()?, can_prev: c.IsPreviousEnabled()?, can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0, set: *set, by: by.clone(),
     })
 }
 /// Follows the one that plays; if several do, the one Windows calls the current one.
@@ -287,7 +289,7 @@ pub fn follow(tell: impl Fn(Option<Song>) + Send + 'static) -> Sender<Cmd> {
     thread("media", move || {
         let Some(m) = manager() else { return };
         told_of_players(&m, &own);
-        let (mut all, mut watch, mut song): (Vec<Player>, Option<Watch>, About) = (vec![], None, (String::new(), String::new(), None, 0));
+        let (mut all, mut watch, mut song): (Vec<Player>, Option<Watch>, About) = (vec![], None, (String::new(), String::new(), None, 0, None));
         // Has a missing cover been asked for a second time?
         let mut again = false;
         let (mut some, mut new, mut wish) = (true, false, None);
@@ -323,12 +325,17 @@ pub fn follow(tell: impl Fn(Option<Song>) + Send + 'static) -> Sender<Cmd> {
                         let c = p.Thumbnail().ok().and_then(|t| cover(&t));
                         // Keep the same picture object when nothing changed, so nothing is drawn again.
                         let same = song.0 == title && song.1 == artist;
+                        let whole = p.AlbumArtist().map(|t| t.to_string()).unwrap_or_default();
+                        let album = p.AlbumTitle().map(|t| t.to_string()).unwrap_or_default();
+                        let set = crate::egg::set(&title, &[&artist, &whole], &album);
+                        // Those with drawings of their own need no more to go by.
+                        let by = crate::genre::artist(&artist, &album).filter(|_| set == 0).map(Arc::from);
                         if !(same && song.2.as_deref() == c.as_ref()) {
                             again &= same;
-                            let whole = p.AlbumArtist().map(|t| t.to_string()).unwrap_or_default();
-                            let album = p.AlbumTitle().map(|t| t.to_string()).unwrap_or_default();
-                            let set = crate::egg::set(&title, &[&artist, &whole], &album);
-                            song = (title, artist, c.map(Arc::new), set);
+                            song = (title, artist, c.map(Arc::new), set, by);
+                        } else {
+                            // Some players name the album only later.
+                            (song.3, song.4) = (set, by);
                         }
                     }
                 }
@@ -351,7 +358,7 @@ pub fn made_up(file: &str) -> Song {
     let title = if long { "Everything I Wanted to Tell You Before the Lights Came On" } else { "Lamps Along the Harbour" };
     let set = std::env::var("TYTO_EGG").map_or(0, |v| v.parse().unwrap_or(1));
     let title = std::env::var("TYTO_TITLE").unwrap_or(title.into());
-    Song { set, title, artist: ["Night Ferry", "Lil Darkie", "Don Toliver"][set].into(), cover, playing: true, position: 74.0, duration: 212.0, at: Instant::now(), can_next: true, can_prev: true, can_seek: true }
+    Song { set, title, artist: ["Night Ferry", "Lil Darkie", "Don Toliver"][set].into(), cover, playing: true, position: 74.0, duration: 212.0, at: Instant::now(), can_next: true, can_prev: true, can_seek: true, by: std::env::var("TYTO_BY").ok().map(Arc::from) }
 }
 
 /// Writes down for a while what the ear makes of the music, to set its marks by real songs.
@@ -376,10 +383,15 @@ pub fn probe() -> i32 {
                 for (set, name_) in [(1, "his"), (0, "any"), (2, "race")] {
                     use crate::dj::{Dj, LOOKS};
                     let (mut dj, mut was, mut sum, mut n, mut shown, mut at, mut felt, mut next) = (Dj::new(name.len() as u32 * 7919), 0.0, 0.0, 0, String::new(), usize::MAX, String::new(), 8.0);
+                    // And when something drops.
+                    let (mut drops, mut fell) = (0, String::new());
                     dj.anew(set);
                     crate::ear::hear(&pcm, 48000.0, |t, e| {
-                        let t = t as f32;
-                        dj.step(&e.tell(), t - was, 0.0);
+                        let (t, h) = (t as f32, e.tell());
+                        if std::mem::replace(&mut drops, h.drops) != h.drops {
+                            fell += &format!("{t:.1},");
+                        }
+                        dj.step(&h, t - was, 0.0);
                         was = t;
                         if t > 6.0 {
                             (sum, n) = (sum + dj.energy, n + 1);
@@ -393,7 +405,7 @@ pub fn probe() -> i32 {
                             }
                         }
                     });
-                    out += &format!("{name};{};{:.2};{shown};{felt}\n", name_, sum / n.max(1) as f32);
+                    out += &format!("{name};{};{:.2};{shown};{felt};{fell}\n", name_, sum / n.max(1) as f32);
                 }
                 continue;
             }
@@ -425,7 +437,7 @@ pub fn probe() -> i32 {
         let _ = std::fs::write(to, out);
         return 0;
     }
-    listen();
+    listen(true);
     let mut out = String::new();
     if let Some(minutes) = std::env::var("TYTO_DJ").ok().and_then(|m| m.parse::<f32>().ok()) {
         // Listens along and writes down every second what it hears and what it would show, as one of his and as any other.
@@ -470,8 +482,70 @@ static ANEW: AtomicU32 = AtomicU32::new(0);
 pub fn anew() {
     ANEW.fetch_add(1, Relaxed);
 }
+// ---- Whether it is heard here ----
+/// A player also says that it plays when it only steers another device: a phone, a television, a speaker of its own. Nothing of
+/// that can be heard here, and then there is nothing to dance to. So what counts is whether this PC makes any sound at all.
+static SOUNDS: AtomicBool = AtomicBool::new(false);
+/// When that was last certain, in thousandths of a second.
+static SURE: AtomicU64 = AtomicU64::new(0);
+static TOLD: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+/// So long there has to be sound before it counts, so that no chime of Windows brings the light; and so long there has to be
+/// none before it is over. Between two songs, and in the middle of some, it is quiet for a while.
+const BEGINS: f32 = 0.6;
+const ENDS: f32 = 5.0;
+/// What is quieter than this is nothing: about 80 dB below the loudest there is.
+const NOTHING: f32 = 1e-4;
+pub fn sounds() -> bool {
+    #[cfg(feature = "shots")]
+    if std::env::var_os("TYTO_SONG").is_some() && std::env::var_os("TYTO_REAL").is_none() {
+        return true;
+    }
+    SOUNDS.load(Relaxed)
+}
+/// `f` is called whenever that changes.
+pub fn on_sound(f: fn()) {
+    let _ = TOLD.set(f);
+}
+/// Nobody has listened for a while. What was true then may not be now, so it has to be heard again first.
+pub fn doubt() {
+    if crate::sys::ticks().saturating_sub(SURE.load(Relaxed)) > 6000 {
+        SOUNDS.store(false, Relaxed);
+    }
+}
+fn told(on: bool) {
+    SURE.store(crate::sys::ticks(), Relaxed);
+    if SOUNDS.swap(on, Relaxed) != on {
+        if let Some(f) = TOLD.get() {
+            f();
+        }
+    }
+}
+/// Makes up its mind about it from the loudest moment of every step.
+#[derive(Default)]
+struct Presence {
+    on: bool,
+    /// How long there has been sound, or none, against what is so now.
+    other: f32,
+}
+impl Presence {
+    fn step(&mut self, loudest: f32, dt: f32) -> bool {
+        let some = loudest > NOTHING;
+        if some == self.on {
+            // One short gap does not make a tune a chime.
+            self.other = if self.on { 0.0 } else { (self.other - dt * 0.5).max(0.0) };
+        } else {
+            self.other += dt;
+        }
+        if self.other >= if self.on { ENDS } else { BEGINS } {
+            (self.on, self.other) = (!self.on, 0.0);
+        }
+        self.on
+    }
+}
 /// How long between two looks at the sound.
 const HOP: f32 = 0.02;
+/// And while it only matters whether there is any.
+const DOOR: f32 = 0.1;
 /// What there is to hear now.
 pub fn heard() -> Heard {
     #[cfg(feature = "shots")]
@@ -484,14 +558,18 @@ pub fn heard() -> Heard {
     *HEARD.lock().unwrap()
 }
 /// Listens to what the PC plays, 50 times a second, until told to stop. Only the levels are kept; the sound itself is
-/// thrown away at once.
-pub fn listen() {
+/// thrown away at once. Without `ear` it only wants to know whether there is any, which costs next to nothing.
+pub fn listen(ear: bool) {
     let me = LISTENING.fetch_add(1, Relaxed) + 1;
     thread("levels", move || {
         while LISTENING.load(Relaxed) == me {
             // The output may change or vanish; start over with whatever is there.
-            let _ = capture(me);
+            let done = capture(me, ear);
             if LISTENING.load(Relaxed) == me {
+                if done.is_err() {
+                    // Who cannot listen cannot know, and then the player is believed.
+                    told(true);
+                }
                 hush();
                 std::thread::sleep(Duration::from_millis(500));
             }
@@ -604,7 +682,7 @@ pub fn ways() -> String {
     let players = answer(Manager::RequestAsync()).and_then(|m| m.GetSessions()?.Size());
     format!("from the programs: {first}\nfrom the output: {second}\nplayers Windows knows: {players:?}")
 }
-fn capture(me: u32) -> Result<()> {
+fn capture(me: u32, listens: bool) -> Result<()> {
     unsafe {
         let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let ((c, channels, rate), here) = match at_the_source() {
@@ -620,15 +698,17 @@ fn capture(me: u32) -> Result<()> {
         let (mut ear, mut song, mut last) = (Ear::default(), ANEW.load(Relaxed), Instant::now());
         // What was heard and is not to be shown yet.
         let (mut past, mut late, mut asked) = (std::collections::VecDeque::<(Instant, Heard)>::new(), late(&e), Instant::now());
+        let mut there = Presence { on: SOUNDS.load(Relaxed), other: 0.0 };
         while LISTENING.load(Relaxed) == me {
-            std::thread::sleep(Duration::from_secs_f32(HOP));
-            let (mut any, mut new) = (false, 0);
+            std::thread::sleep(Duration::from_secs_f32(if listens { HOP } else { DOOR }));
+            let (mut any, mut new, mut loudest) = (false, 0, 0f32);
             while cap.GetNextPacketSize()? > 0 {
                 let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
                 cap.GetBuffer(&mut p, &mut n, &mut flags, None, None)?;
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null();
                 for i in 0..n as usize {
                     ring[at] = if silent { 0.0 } else { together(std::slice::from_raw_parts((p as *const f32).add(i * channels), channels)) };
+                    loudest = loudest.max(ring[at].abs());
                     at = (at + 1) % N;
                 }
                 any |= n > 0 && !silent;
@@ -639,6 +719,14 @@ fn capture(me: u32) -> Result<()> {
                 ear.anew();
             }
             let dt = std::mem::replace(&mut last, Instant::now()).elapsed().as_secs_f32().min(0.1);
+            // Behind a muted speaker nothing is left of the sound where only the output can be heard, so that proves nothing.
+            let on = there.step(loudest, dt) || here.is_some();
+            if LISTENING.load(Relaxed) == me {
+                told(on);
+            }
+            if !listens {
+                continue;
+            }
             // While nothing plays Windows hands over nothing at all.
             if new > 0 { ear.step(&ring, at, new, rate) } else { ear.idle(dt) }
             let (bands, bars) = if any { (dance.step(bands(ear.mag(), rate)), fine.step(bars(ear.mag(), rate))) } else { (dance.step([SILENCE; BANDS]), fine.step([SILENCE; BARS])) };
@@ -735,6 +823,27 @@ mod tests {
             let b = bands(crate::ear::Spectrum::new(N).of(&ring, 0), 48000.0);
             assert_eq!((0..BANDS).max_by(|x, y| b[*x].total_cmp(&b[*y])), Some(band), "{hz} Hz: {b:?}");
         }
+    }
+    /// A song is there soon and survives its quiet moments; a chime of Windows is nothing, and neither is what plays elsewhere.
+    #[test]
+    fn it_knows_whether_anything_is_heard_here() {
+        let run = |p: &mut Presence, seconds: f32, loud: &dyn Fn(f32) -> f32| {
+            let mut changes = vec![];
+            for i in 0..(seconds * 10.0) as usize {
+                let was = p.on;
+                if p.step(loud(i as f32 / 10.0), 0.1) != was {
+                    changes.push(i as f32 / 10.0);
+                }
+            }
+            changes
+        };
+        let mut p = Presence::default();
+        assert!(run(&mut p, 600.0, &|_| 0.0).is_empty(), "nothing is heard while the phone plays");
+        assert!(run(&mut p, 120.0, &|t| if t % 30.0 < 0.45 { 0.2 } else { 0.0 }).is_empty(), "a chime every now and then");
+        let there = run(&mut p, 60.0, &|t| if (20.0..23.5).contains(&t) { 0.0 } else { 0.01 });
+        assert!(there.len() == 1 && there[0] < 1.0, "a quiet song with a pause in it: {there:?}");
+        let gone = run(&mut p, 30.0, &|t| if t < 10.0 { 0.3 } else { 0.00003 });
+        assert!(gone.len() == 1 && (14.5..15.6).contains(&gone[0]), "it went over to the phone: {gone:?}");
     }
     #[test]
     fn silence_lies_flat() {

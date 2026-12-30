@@ -192,7 +192,6 @@ pub fn command_line(pid: u32) -> Option<String> {
     }
 }
 /// The time in the form `started` uses.
-#[cfg(feature = "shots")]
 pub fn ticks() -> u64 {
     unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
 }

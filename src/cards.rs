@@ -1,14 +1,14 @@
 //! Cards that are the same in every program: music, updates, and what to do about an error.
 use crate::pages::{Job, Switch};
 use crate::ui::{Act, Base, Ui, IN};
-use crate::{app, music, state, update};
+use crate::{app, genre, music, state, update};
 use smooth_compose::Align;
 use smooth_shapes::rect;
 
 pub fn music(ui: &mut Ui, m: &Base) {
     ui.card(|ui| {
         let on = |i: usize| state::unless_off(&m.st, music::SWITCHES[i]);
-        ui.choice(m, Switch::Glow, "Music visualiser", "Light that listens to the song and picks a look to match, in your wallpaper's accent colour.", on(0));
+        ui.choice(m, Switch::Glow, "Music visualiser", "Light that listens to the song and picks a look to match, in your wallpaper's accent colour. It rests while the sound comes from somewhere else, such as your phone.", on(0));
         if on(0) {
             let off = match (on(1) && on(2), on(3)) {
                 (true, true) => "Off, the music bar stays in its corner and opens straight into fullscreen when you sit back.",
@@ -16,6 +16,9 @@ pub fn music(ui: &mut Ui, m: &Base) {
                 _ => "Off, only the music bar in the corner is left.",
             };
             ui.choice(m, Switch::Edges, "Edge glow", &format!("Runs along the edges of your screen a few seconds after your desktop is free, and fades as soon as you open something. {off}"), on(4));
+        }
+        if on(0) {
+            ui.choice(m, Switch::Genre, "Go by the artist's genre too", "Asks MusicBrainz, a free music database, what kind of music an artist makes, once for each. The sound still decides; the genre only tips the scales between looks that suit it about equally. MusicBrainz gets the artist's name and, like any website, your internet address. Off, nothing is asked and the answers kept on your PC are deleted.", state::on(&m.st, genre::SWITCH));
         }
         let grows = match (on(0) && on(4), on(0) && on(1) && on(2)) {
             (true, _) => " When your desktop is free it grows into the edge glow.",

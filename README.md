@@ -15,8 +15,9 @@ Keeps your graphics card's memory for games, on any gaming laptop with Windows. 
 - **Windows options with proof.** Each one says what it does, what it gains and what it costs, and each can be put back.
 - **A look at your laptop.** Chips, memory modules and refresh rate, with a hint when speed lies idle, such as a single memory
   module or a screen that does not run at its best rate.
-- **File wheel.** Move the pointer to the left edge for recent files, folders by kind and your most used apps.
-- **Music light.** Listens to the song and picks one of 78 drawings that suits it.
+- **File wheel.** Hold the pointer at the left edge for recent files, folders by kind and your most used apps.
+- **Music light.** Listens to the song and picks one of 89 drawings that suits it, some of them fractals.
+  It rests while the sound comes from another device.
 
 ![Six of the drawings](pictures/visuals.jpg)
 
@@ -46,6 +47,11 @@ back if the new one does not start. You can switch this off.
 
 There is no account and no telemetry. Settings stay in a `data` folder beside the program. The visualiser listens to what
 your PC plays to draw it; the sound is thrown away at once and never leaves the PC.
+
+One switch, **Go by the artist's genre too**, is off until you turn it on. Then the name of each artist you play is sent once to
+[MusicBrainz](https://musicbrainz.org), a free music database, to ask for the genre. Like any website, it sees your internet
+address. The question also names this program, its version and this page. The answers stay in the `data` folder and are deleted
+when you switch it off.
 
 ## Build it yourself
 

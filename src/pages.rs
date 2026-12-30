@@ -39,6 +39,7 @@ pub enum Switch {
     Desktop,
     Glow,
     Edges,
+    Genre,
     Strip,
     Player,
     Centre,
@@ -172,6 +173,10 @@ impl Model {
             Switch::WithWindows => return Some(Job::WithWindows(on)),
             Switch::First => {
                 startup::smooth_first(on);
+            }
+            Switch::Genre => {
+                crate::genre::switched(on);
+                watch::tell(watch::RELOAD);
             }
             _ => {
                 let [glow, player, centre, strip, edges] = crate::music::SWITCHES;
@@ -336,6 +341,7 @@ pub fn perform(j: Job) -> Option<String> {
             // The desktop icons are back as soon as the wheel is gone.
             state::set("DesktopIcons", false);
             crate::music::SWITCHES.iter().for_each(|k| state::set(k, false));
+            crate::genre::switched(false);
             watch::tell(watch::RELOAD);
             Some(if ok { "Everything is back to how it was." } else { "Some things could not be put back. Try again and allow the change when Windows asks." }.into())
         }
@@ -837,7 +843,7 @@ fn more(ui: &mut Ui, m: &Model) {
         }
     });
     ui.card(|ui| {
-        ui.choice(m, Switch::Desktop, "File wheel and hidden desktop icons", "Move the pointer to the left edge of the screen: your newest files, folders by kind and most used apps open as a wheel to scroll through. Its middle lets your desktop icons fly out; they leave again when you stop using them. Files are never moved. It steps aside for games.", state::on(&m.st, "DesktopIcons"));
+        ui.choice(m, Switch::Desktop, "File wheel and hidden desktop icons", "Hold the pointer at the left edge of the screen for a moment: your newest files, folders by kind and most used apps open as a wheel to scroll through. Its middle lets your desktop icons fly out; they leave again when you stop using them. Files are never moved. It steps aside for games.", state::on(&m.st, "DesktopIcons"));
     });
     ui.heading("Music");
     cards::music(ui, m);

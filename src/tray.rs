@@ -74,11 +74,11 @@ pub fn show(hwnd: HWND, what: NOTIFY_ICON_MESSAGE, tip: &str, mood: Mood, note: 
     }
 }
 /// Starts the panel, or closes the one that is open.
-fn toggle_panel(x: i32) {
+fn toggle_panel(x: i32, y: i32) {
     if host::find(app::PANEL).is_some() {
         return host::post(app::PANEL, WM_CLOSE, 0);
     }
-    sys::again(&["--at", &x.to_string()], NORMAL_PRIORITY_CLASS);
+    sys::again(&["--at", &format!("{x},{y}")], NORMAL_PRIORITY_CLASS);
 }
 fn menu(hwnd: HWND, x: i32, y: i32) {
     unsafe {
@@ -86,10 +86,11 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
         let _ = AppendMenuW(m, MF_STRING, 1, &HSTRING::from(format!("Open {}", app::NAME)));
         let _ = AppendMenuW(m, MF_STRING, 2, w!("Quit"));
         let _ = SetForegroundWindow(hwnd);
-        let picked = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, x, y, None, hwnd, None);
+        // Over the middle of the icon, not off to one side of it; Windows keeps it on the screen.
+        let picked = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_CENTERALIGN | TPM_BOTTOMALIGN, x, y, None, hwnd, None);
         let _ = DestroyMenu(m);
         match picked.0 {
-            1 => toggle_panel(x),
+            1 => toggle_panel(x, y),
             2 => {
                 let _ = DestroyWindow(hwnd);
             }
@@ -104,7 +105,7 @@ pub fn clicked(h: HWND, wp: WPARAM, lp: LPARAM) {
     match event {
         WM_CONTEXTMENU => menu(h, x, y),
         // NIN_SELECT and NIN_KEYSELECT.
-        0x400 | 0x401 => toggle_panel(x),
+        0x400 | 0x401 => toggle_panel(x, y),
         _ => {}
     }
 }

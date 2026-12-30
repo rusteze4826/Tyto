@@ -120,7 +120,7 @@ fn painted(o: &Out) {
 }
 fn sound(o: &Out) {
     o.say(media::ways());
-    media::listen();
+    media::listen(true);
     std::thread::sleep(Duration::from_secs(4));
     let h = media::heard();
     let loud = h.bars.iter().any(|b| *b > 0.01);

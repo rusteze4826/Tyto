@@ -550,8 +550,21 @@ fn into_view(h: HWND) {
         }
     }
 }
-/// `x`: where on the screen it was asked for; `None` puts it in the corner of the tray.
-pub fn run(x: Option<i32>, page: Page) -> Result<()> {
+/// Where it was asked for, as the tray hands it on: "x,y".
+pub fn place(word: Option<String>) -> Option<(i32, i32)> {
+    let (x, y) = word.as_deref()?.split_once(',')?;
+    // Whoever opens it with the keyboard is nowhere.
+    Some((x.parse().ok()?, y.parse().ok()?)).filter(|at| *at != (0, 0))
+}
+/// Where the middle of it goes on a screen with this much room: above what was clicked, as long as all of it can be seen, and
+/// otherwise in the middle.
+fn middle(at: Option<i32>, (left, right): (i32, i32), half: i32) -> i32 {
+    let mid = (left + right) / 2;
+    if right - left <= 2 * half { mid } else { at.unwrap_or(mid).clamp(left + half, right - half) }
+}
+/// `at`: where on the screen it was asked for, by a click on the icon. From anywhere else, such as the start menu, it comes in the
+/// middle of the screen the pointer is on.
+pub fn run(at: Option<(i32, i32)>, page: Page) -> Result<()> {
     let class = if page == Page::Setup { app::INSTALL } else { app::PANEL };
     unsafe {
         if let Ok(h) = FindWindowW(class, None) {
@@ -564,7 +577,12 @@ pub fn run(x: Option<i32>, page: Page) -> Result<()> {
         let hi = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: x.unwrap_or(0), y: 0 }, if x.is_some() { MONITOR_DEFAULTTONEAREST } else { MONITOR_DEFAULTTOPRIMARY }), &mut mi);
+        let mut from = POINT::default();
+        let _ = GetCursorPos(&mut from);
+        if let Some((x, y)) = at {
+            from = POINT { x, y };
+        }
+        let _ = GetMonitorInfoW(MonitorFromPoint(from, MONITOR_DEFAULTTONEAREST), &mut mi);
         let (full, free) = (mi.rcMonitor, mi.rcWork);
         // The installer is a window like any other, in the middle and on the taskbar.
         let alone = page == Page::Setup;
@@ -578,7 +596,7 @@ pub fn run(x: Option<i32>, page: Page) -> Result<()> {
         let reach = reach(scale);
         let room = ((free.bottom - free.top) as f32 / scale - clear - 12.0).min(TALL);
         let (w, h) = ((W * scale) as i32 + 2 * reach, (room * scale) as i32 + 2 * reach);
-        let middle = x.unwrap_or(free.right).clamp(free.left + w / 2 - reach + 12, free.right - w / 2 + reach - 12);
+        let middle = middle(at.map(|a| a.0), (free.left, free.right), w / 2 - reach + 12);
         let bottom = if look.bottom { free.bottom - gap(clear, full.bottom, free.bottom) } else { free.top + gap(clear, full.top, free.top) + (room * scale) as i32 };
         let (middle, bottom) = if alone { ((free.left + free.right) / 2, (free.top + free.bottom + (room * scale) as i32) / 2) } else { (middle, bottom) };
         if let Some(i) = names::owl(names::Mood::New).filter(|_| alone) {

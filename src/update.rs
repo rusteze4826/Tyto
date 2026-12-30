@@ -92,6 +92,10 @@ impl Drop for Net {
 }
 /// The status and what came, as long as it is not more than expected.
 pub fn get(url: &str, most: usize) -> std::result::Result<(u32, Vec<u8>), String> {
+    get_as("Tyto", url, most)
+}
+/// `who`: what it says it is.
+pub fn get_as(who: &str, url: &str, most: usize) -> std::result::Result<(u32, Vec<u8>), String> {
     let failed = || format!("the connection failed ({}).", unsafe { GetLastError() }.0);
     let (safe, rest) = match url.split_once("://") {
         Some(("https", r)) => (true, r),
@@ -102,7 +106,7 @@ pub fn get(url: &str, most: usize) -> std::result::Result<(u32, Vec<u8>), String
     let (host, port) = host.split_once(':').map_or((host, if safe { 443 } else { 80 }), |(h, p)| (h, p.parse().unwrap_or(443)));
     unsafe {
         let own = |h: *mut core::ffi::c_void| (!h.is_null()).then_some(Net(h)).ok_or_else(failed);
-        let s = own(WinHttpOpen(w!("Tyto"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
+        let s = own(WinHttpOpen(&HSTRING::from(who), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
         // GitHub has several servers for its files. Should one be down, Windows takes 21 seconds until it tries the next, so
         // there is time for two of those. Nobody waits for it.
         let _ = WinHttpSetTimeouts(s.0, 10_000, 50_000, 15_000, 30_000);
