@@ -177,7 +177,8 @@ impl Music {
     }
     pub fn reload(&mut self, st: &serde_json::Value) {
         // Without the light, the player and the bar there is nothing for the whole screen either.
-        let on = [0, 1, 3].iter().any(|i| state::unless_off(st, music::SWITCHES[*i]));
+        let is = |i: usize| state::unless_off(st, music::SWITCHES[i]);
+        let on = is(0) && is(4) || is(1) || is(3);
         if on != std::mem::replace(&mut self.on, on) {
             self.part.failed = 0;
         }

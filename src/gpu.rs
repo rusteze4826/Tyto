@@ -34,11 +34,19 @@ pub struct Card {
     pub usable: f64,
     /// One bit for each part of the memory that is on the card itself.
     own: u32,
+    /// The chip in the processor is switched on as well, so there is somewhere else for apps to go.
+    pub two: bool,
+    /// A screen hangs on the card: a monitor in a port of its own, or the laptop's screen when the maker's switch says so.
+    /// Windows then draws the desktop there, and takes the card for the usual chip.
+    pub screen: bool,
+    /// No screen hangs on the other chip.
+    pub alone: bool,
 }
 /// Asking for the description does not wake the card.
 pub fn card() -> Option<Card> {
-    let d = rig::card_now()?;
-    let mut c = Card { luid: d.luid, usable: d.mb, own: 0 };
+    let (inner, d) = rig::now();
+    let d = d?;
+    let mut c = Card { luid: d.luid, usable: d.mb, own: 0, two: inner.is_some(), screen: d.screen, alone: !inner.is_some_and(|i| i.screen) };
     for i in 0..32 {
         let Some(s) = c.ask(D3DKMT_QUERYSTATISTICS_SEGMENT, i, HANDLE::default()) else { break };
         c.own |= unsafe { (s.SegmentInformation.Aperture == 0) as u32 } << i;
@@ -205,6 +213,7 @@ fn part_of_windows(key: &str) -> bool {
 pub fn on_card(card: &Card, sorter: &Sorter, st: &Value) -> Vec<App> {
     let rules = Key::open(HKEY_CURRENT_USER, RULES);
     let (auto, since) = (settled(st), st["Since"].as_u64().unwrap_or(0));
+    let moved = |key: &str| st["Moved"][key.to_lowercase()].as_u64().unwrap_or(0);
     let parents = sys::parents();
     let mut out: Vec<App> = vec![];
     let mut hidden = 0.0;
@@ -222,7 +231,7 @@ pub fn on_card(card: &Card, sorter: &Sorter, st: &Value) -> Vec<App> {
         let began = sys::process(pid, PROCESS_QUERY_LIMITED_INFORMATION).map_or(0, |h| sys::started(&h));
         let wait = match () {
             _ if rule == HIGH || matches!(kind, Kind::Game | Kind::Creative) || !(auto || rule == LOW) => Wait::No,
-            _ if began >= since => Wait::Own,
+            _ if began >= since.max(moved(&key)) => Wait::Own,
             _ if part_of_windows(&host) => Wait::SignIn,
             _ => Wait::Restart,
         };
@@ -251,6 +260,11 @@ impl App {
             self.wait = wait;
         }
     }
+}
+/// Whether there is an app on the card that nobody has chosen a chip for. The driver's default does not reach it when a screen
+/// hangs on the card, because that makes the card the usual chip; a rule of its own does.
+pub fn stray(all: &[App]) -> bool {
+    all.iter().any(|a| a.rule == 0 && a.kind == Kind::App && !a.key.is_empty() && a.mb >= 20.0)
 }
 /// One entry for each program, with its web views and helpers counted in.
 pub fn rows(all: &[App]) -> Vec<App> {
@@ -493,12 +507,17 @@ pub fn free(full: bool) -> bool {
         }
     }
     // What runs now started under the old rules.
-    let newly = !settled(&st) || rules.iter().any(|r| r.1 == LOW);
+    let newly = !settled(&st);
+    let moved: Vec<String> = rules.iter().filter(|r| r.1 == LOW).map(|r| r.0.to_lowercase()).collect();
     set_rules(&rules);
     let driver = driver_automatic();
     state::edit(|v| {
         if newly {
             v["Since"] = sys::now().into();
+        }
+        // Said of these alone, or whatever has long chosen the card itself would be asked to restart again.
+        for key in moved {
+            state::map_mut(v, "Moved").insert(key, sys::now().into());
         }
         v["AutoSort"] = true.into();
         v["DriverStamp"] = if driver { stamp().into() } else { Value::Null };
@@ -554,6 +573,12 @@ mod tests {
         let one = |key: &str, home: &str, mb, root, wait| App { key: key.into(), name: key.into(), mb, kind: Kind::App, rule: 0, home: (home.into(), home.into()), roots: vec![root], wait };
         let r = rows(&[one("web", "Chat", 20.0, 7, Wait::Own), one("Chat", "Chat", 25.0, 7, Wait::Restart), one("web", "Search", 9.0, 8, Wait::SignIn)]);
         assert_eq!(r.iter().map(|a| (a.name.as_str(), a.mb, a.roots.clone(), a.wait)).collect::<Vec<_>>(), [("Chat", 45.0, vec![7], Wait::Restart), ("Search", 9.0, vec![8], Wait::SignIn)]);
+    }
+    #[test]
+    fn a_monitor_on_the_card_draws_apps_there_until_they_have_a_rule() {
+        let one = |key: &str, mb, kind, rule| App { key: key.into(), name: key.into(), mb, kind, rule, home: (key.into(), key.into()), roots: vec![1], wait: Wait::Own };
+        assert!(stray(&[one("Chat", 90.0, Kind::App, 0)]));
+        assert!(!stray(&[one("Chat", 90.0, Kind::App, LOW), one("Game", 900.0, Kind::Game, 0), one("Tiny", 5.0, Kind::App, 0), one("", 300.0, Kind::System, 0)]));
     }
     #[test]
     fn choices_survive_updates() {

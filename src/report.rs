@@ -99,12 +99,13 @@ fn card(o: &Out) {
     let Some(c) = gpu::card() else { return o.say("no graphics card answers") };
     let sorter = sorter::Sorter::new(&st);
     let apps = gpu::on_card(&c, &sorter, &st);
+    o.say(format!("another chip is on too {}, a screen hangs on the card {}, none on the other {}", c.two, c.screen, c.alone));
     o.say(format!("{:.0} MB usable, {:.0} MB in use, {} processes, {} programs", c.usable, gpu::used(&c), gpu::by_process(&c).len(), apps.len()));
     for a in &apps {
         o.say(format!("  a program with {:.0} MB, rule {}, {:?}", a.mb, a.rule, a.wait));
     }
     o.say(format!("driver default {:?}, settled {}, games Windows knows {}", gpu::driver_now(), gpu::settled(&st), sorter::windows_games().len()));
-    let found: Vec<String> = health::issues(&st, true, &apps).into_iter().map(|i| i.id).collect();
+    let found: Vec<String> = health::issues(&st, Some(&c), &apps).into_iter().map(|i| i.id).collect();
     o.say(format!("to fix: {}", if found.is_empty() { "nothing".into() } else { found.join(", ") }));
 }
 fn painted(o: &Out) {

@@ -1584,7 +1584,9 @@ thread_local!(static EXPLORER: std::cell::Cell<u32> = const { std::cell::Cell::n
 unsafe extern "system" fn anew(h: HWND, _: u32, id: usize, _: u32) {
     let _ = KillTimer(Some(h), id);
     with(|w| {
-        let screen = w.screen == (GetSystemMetrics(SM_CXSCREEN) as f32, GetSystemMetrics(SM_CYSCREEN) as f32);
+        // Another screen may be as large and still show everything at another size.
+        let scale = GetDpiForWindow(w.show) as f32 / 96.0 * w.look.size;
+        let screen = w.screen == (GetSystemMetrics(SM_CXSCREEN) as f32, GetSystemMetrics(SM_CYSCREEN) as f32) && (w.scale - scale).abs() < 0.01;
         // Never under the pointer or in a game: `at_rest` and `RESUME` look again.
         let still = !w.open && !w.paused && w.icons == Icons::Away && w.sky.Children()?.Count()? == 0;
         if !screen || still && w.look.stamp != Look::stamp() {

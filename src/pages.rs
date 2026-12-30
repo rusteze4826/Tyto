@@ -38,6 +38,7 @@ pub enum Switch {
     First,
     Desktop,
     Glow,
+    Edges,
     Strip,
     Player,
     Centre,
@@ -173,8 +174,8 @@ impl Model {
                 startup::smooth_first(on);
             }
             _ => {
-                let [glow, player, centre, strip] = crate::music::SWITCHES;
-                state::set(match s { Switch::Quiet => "GameMode", Switch::Desktop => "DesktopIcons", Switch::Glow => glow, Switch::Player => player, Switch::Centre => centre, Switch::Strip => strip, Switch::Updates => update::SWITCH, _ => "AutoRecord" }, on);
+                let [glow, player, centre, strip, edges] = crate::music::SWITCHES;
+                state::set(match s { Switch::Quiet => "GameMode", Switch::Desktop => "DesktopIcons", Switch::Glow => glow, Switch::Player => player, Switch::Centre => centre, Switch::Strip => strip, Switch::Edges => edges, Switch::Updates => update::SWITCH, _ => "AutoRecord" }, on);
                 watch::tell(watch::RELOAD);
             }
         }
@@ -213,7 +214,7 @@ pub fn often(page: Page) -> bool {
 pub fn read_now(send: Send) {
     let (card, st) = (gpu::card(), state::read());
     let (used, apps) = card.as_ref().map_or((0.0, vec![]), |c| (gpu::used(c), gpu::on_card(c, &Sorter::new(&st), &st)));
-    let found = health::issues(&st, card.is_some(), &apps);
+    let found = health::issues(&st, card.as_ref(), &apps);
     let keys = apps.iter().flat_map(|a| [a.key.clone(), a.home.0.clone()]).collect::<std::collections::BTreeSet<_>>().into_iter().filter(|k| !k.is_empty()).collect();
     send(News::Memory(card, used, apps, found), keys);
 }
@@ -459,16 +460,21 @@ fn memory(ui: &mut Ui, m: &Model) {
         }
         ui.y += 142.0;
     });
-    if r.choice() {
+    if card.two {
         ui.card(|ui| {
             let what = format!("Leaves the memory of the {high} to games and 3D programs. Costs a little speed in apps that draw heavily; give those the {high} back under Apps. Turning it off puts every program back where it was.");
             ui.choice(m, Switch::Auto, &format!("Start everything else on {low}"), &what, m.auto);
+            if card.screen {
+                let own: f64 = m.apps.iter().filter(|a| a.key.is_empty()).map(|a| a.mb).sum();
+                let holds = if own >= 1.0 { format!("{} there", size(own)) } else { "some of its memory".into() };
+                let end = if card.alone { format!("If it is a monitor, that ends when you unplug it. If it is the laptop's own screen: {}", r.both()) } else { "That ends when you unplug the monitor.".into() };
+                ui.y += ui.para(&format!("Your screen runs on the {high} right now, so Windows itself holds {holds}. Apps still move. {end}"), ui.x + IN, ui.y, ui.w - 2.0 * IN, 12.0, 400, ui.pal.text) + 14.0;
+            }
         });
     } else {
         ui.card(|ui| {
-            ui.y += 12.0;
-            ui.y += ui.para("Only one graphics chip is switched on", ui.x + IN, ui.y, ui.w - 2.0 * IN, 13.5, 600, ui.pal.text) + 5.0;
-            ui.y += ui.para(&format!("Everything is drawn by the {high}, so apps share its memory with your games. That mode is the fastest for games. To move apps to the chip in the processor, both have to be on: {} Some laptops only have the card.", r.both()), ui.x + IN, ui.y, ui.w - 2.0 * IN, 12.0, 400, ui.pal.dim) + 14.0;
+            let kept = if m.auto { " Your choice is kept and counts again as soon as both are on." } else { "" };
+            ui.denied(&format!("Start everything else on {low}"), &format!("Not possible now: only the {high} is switched on, so apps have no other chip to start on and share its memory with your games. That mode is the fastest for games. {} Some laptops only have the card.{kept}", r.both()));
         });
     }
     if m.auto && !state::on(&m.st, "OpenWithWindows") {
@@ -487,7 +493,7 @@ fn memory(ui: &mut Ui, m: &Model) {
     }
     let rows = gpu::rows(&m.apps);
     let parts: f64 = rows.iter().filter(|a| a.wait == Wait::SignIn).map(|a| a.mb).sum();
-    if parts > 20.0 && r.choice() {
+    if parts > 20.0 && card.two {
         ui.card(|ui| {
             ui.y += 12.0;
             let t = format!("Parts of Windows such as the Start menu still hold {}. Only signing out and in again moves them, and it moves every other app as well.", size(parts));
@@ -505,7 +511,7 @@ fn memory(ui: &mut Ui, m: &Model) {
                 let sub = match a.wait {
                     _ if a.key.is_empty() => "Window manager and system".into(),
                     _ if m.is_busy(&id) => "Closing and opening".into(),
-                    _ if !r.choice() => "Uses the only chip there is".into(),
+                    _ if !card.two => "Uses the only chip there is".into(),
                     Wait::Restart => format!("Click to restart it on {low}"),
                     Wait::SignIn => "Moves when you sign in again".into(),
                     Wait::Own => format!("Set to {low}, uses the {high} anyway"),
@@ -515,7 +521,7 @@ fn memory(ui: &mut Ui, m: &Model) {
                 let r = ui.app(m, &a.key, &a.name, &sub, 64.0);
                 ui.line(&size(a.mb), rect(r.right() - IN - 64.0, r.y, 64.0, r.h), 13.0, 400, ui.pal.text, Align::Right);
                 ui.y += 48.0;
-                if a.wait == Wait::Restart && rig::here().choice() && !m.is_busy(&id) {
+                if a.wait == Wait::Restart && card.two && !m.is_busy(&id) {
                     if m.asks(&id) {
                         ui.hit(r, 12.0, Act::Cancel);
                         ui.y += 2.0;

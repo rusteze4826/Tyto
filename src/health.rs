@@ -51,6 +51,8 @@ pub struct Facts {
     card: bool,
     /// There are two chips to choose from.
     choice: bool,
+    /// The laptop is not plugged in.
+    battery: bool,
     waiting: Vec<App>,
     /// Changed by Tyto, and back again.
     reset: Vec<&'static Tweak>,
@@ -66,7 +68,7 @@ pub struct Facts {
 const WORTH: f64 = 40.0;
 
 impl Facts {
-    pub fn read(st: &Value, card: bool, apps: &[App]) -> Facts {
+    pub fn read(st: &Value, card: Option<&gpu::Card>, apps: &[App]) -> Facts {
         let seen: Vec<&str> = state::list(st, "Seen").iter().filter_map(Value::as_str).collect();
         let open = || tweaks::ALL.iter().filter(|t| t.now(st) == Now::Open);
         let ours = |t: &Tweak| !state::originals(st, &t.feature()).is_empty();
@@ -74,8 +76,9 @@ impl Facts {
             unreadable: !state::readable(),
             auto: state::on(st, "AutoSort"),
             settled: gpu::settled(st),
-            card: card || !st["Card"].is_string(),
-            choice: rig::here().choice(),
+            card: card.is_some() || !st["Card"].is_string(),
+            choice: card.is_some_and(|c| c.two),
+            battery: !rig::plugged_in(),
             waiting: gpu::rows(apps).into_iter().filter(|a| a.wait == Wait::Restart).collect(),
             reset: open().filter(|t| ours(t)).collect(),
             changed: open().filter(|t| !ours(t) && seen.contains(&t.id)).collect(),
@@ -106,7 +109,7 @@ impl Facts {
             let names: Vec<&str> = self.waiting.iter().map(|a| a.name.as_str()).collect();
             let n = names.len();
             let (title, them, button) = if n == 1 { (format!("{} still uses the {high}", names[0]), "It has", "Restart it") } else { (format!("{n} apps still use the {high}"), "Each has", "Restart them") };
-            let text = format!("{} started before the switch and {} about {}. A running app cannot change chips. {them} to close and open once.", enumerate(&names, 4), if n == 1 { "holds" } else { "hold" }, crate::ui::size(mb));
+            let text = format!("{} started before the switch and {} about {}. A running app cannot change chips. {them} to close and open once.{}", enumerate(&names, 4), if n == 1 { "holds" } else { "hold" }, crate::ui::size(mb), if self.battery { format!(" Until then the {high} may stay awake, which drains the battery.") } else { String::new() });
             let who = self.waiting.iter().flat_map(|a| a.roots.iter().map(|r| (*r, a.name.clone()))).collect();
             add("restart", title, text, button, Fix::Restart(who), false);
         }
@@ -141,7 +144,7 @@ fn enumerate(names: &[&str], most: usize) -> String {
         n => format!("{} and {}", n[..n.len() - 1].join(", "), n[n.len() - 1]),
     }
 }
-pub fn issues(st: &Value, card: bool, apps: &[App]) -> Vec<Issue> {
+pub fn issues(st: &Value, card: Option<&gpu::Card>, apps: &[App]) -> Vec<Issue> {
     Facts::read(st, card, apps).judge()
 }
 /// The setting stays as it is now, and nobody is asked again.
@@ -210,7 +213,9 @@ pub fn check(start: bool) {
     if card.is_some() && st["Card"] != word {
         state::edit(|v| v["Card"] = word.into());
     }
-    if state::on(&st, "AutoSort") && card.is_some() {
+    let apps = |st: &Value| card.as_ref().map_or(vec![], |c| gpu::on_card(c, &crate::sorter::Sorter::new(st), st));
+    // With only the card switched on there is nowhere to send anything, and what is set already waits for better times.
+    if state::on(&st, "AutoSort") && card.is_some_and(|c| c.two) {
         let settled = gpu::settled(&st);
         let was = !st["DriverStamp"].is_null();
         let reset = was && (!settled || start && !gpu::driver_holds());
@@ -218,14 +223,13 @@ pub fn check(start: bool) {
         if reset || wiped {
             state::edit(|v| v["DriverStamp"] = Value::Null);
         }
-        if reset || wiped || !settled || library::changed() {
+        if reset || wiped || !settled || library::changed() || gpu::stray(&apps(&st)) {
             let ok = gpu::free(wiped);
             (repaired, touched) = (ok && (reset || wiped), true);
         }
     }
     let st = state::read();
-    let apps = card.as_ref().map_or(vec![], |c| gpu::on_card(c, &crate::sorter::Sorter::new(&st), &st));
-    let found = issues(&st, card.is_some(), &apps);
+    let found = issues(&st, card.as_ref(), &apps(&st));
 
     let build = rig::windows();
     let updated = st["Build"].as_str().is_some_and(|b| b != build);
@@ -298,6 +302,11 @@ mod tests {
         assert!(all[1].text.starts_with("A and B started before the switch and hold about 90 MB."), "{}", all[1].text);
         assert_eq!(Facts { fault: true, ..well() }.judge()[0].fix, Fix::Fault);
         assert_eq!(Facts { unreadable: true, ..Default::default() }.judge().len(), 1, "without settings nothing else can be judged");
+    }
+    #[test]
+    fn away_from_the_plug_it_says_what_that_costs() {
+        let on = |battery| Facts { waiting: vec![app("Big", 900.0, 1)], battery, ..well() }.judge().remove(0).text;
+        assert!(on(true).ends_with("drains the battery.") && !on(false).contains("battery"));
     }
     #[test]
     fn announces_what_is_new_and_only_that() {

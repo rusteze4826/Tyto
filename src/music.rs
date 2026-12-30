@@ -53,8 +53,11 @@ use windows_numerics::{Vector2, Vector3};
 
 use crate::app::MUSIC as CLASS;
 const SHOW: PCWSTR = w!("TytoMusicShow");
-/// What it is called in the settings: the light, the player, that it comes to the middle, and the bar in the corner.
-pub const SWITCHES: [&str; 4] = ["MusicGlow", "MusicPlayer", "MusicCentre", "MusicStrip"];
+/// What it is called in the settings: the light, the player, that it comes to the middle, the bar in the corner, and that the
+/// light runs along the edges of a free desktop. Without that, the bar stays and opens straight into the whole screen.
+pub const SWITCHES: [&str; 5] = ["MusicGlow", "MusicPlayer", "MusicCentre", "MusicStrip", "MusicEdges"];
+/// So long before the whole screen the bar shows what comes, where there is no light along the edges.
+const AHEAD: Duration = Duration::from_millis(3000);
 /// What it wears on the whole screen: "album" or "rgb".
 const TONES: &str = "FullTones";
 /// How the cover is shown there: "cover" or "vinyl".
@@ -614,6 +617,7 @@ struct Wishes {
     player: bool,
     centre: bool,
     strip: bool,
+    edges: bool,
     rgb: bool,
     vinyl: bool,
 }
@@ -625,8 +629,8 @@ impl Wishes {
             Ok(t) => serde_json::json!({ "FullTones": t, "FullArt": std::env::var("TYTO_ART").unwrap_or_default() }),
             _ => v,
         };
-        let [glow, player, centre, strip] = SWITCHES.map(|k| state::unless_off(&v, k));
-        Wishes { glow, player, centre, strip, rgb: v[TONES].as_str() == Some("rgb"), vinyl: v[SHAPE].as_str() == Some("vinyl") }
+        let [glow, player, centre, strip, edges] = SWITCHES.map(|k| state::unless_off(&v, k));
+        Wishes { glow, player, centre, strip, edges, rgb: v[TONES].as_str() == Some("rgb"), vinyl: v[SHAPE].as_str() == Some("vinyl") }
     }
 }
 struct Music {
@@ -698,6 +702,10 @@ fn with(f: impl FnOnce(&mut Music) -> Result<()>) {
             }
         }
     })
+}
+/// Whether a screen may have light now: along the edges when that is wanted, and always with the large player.
+fn shines(edges: bool, whole: bool) -> bool {
+    edges || whole
 }
 /// Checks move a pointer of their own, never the one of whoever sits here.
 fn pretending() -> bool {
@@ -823,7 +831,8 @@ impl Music {
     fn decide(&mut self) -> Result<()> {
         let (m, playing, saving, was) = (self.look.motion, self.playing(), saving(), self.screens[0].lit);
         for i in 0..self.screens.len() {
-            let mut lit = self.wishes.glow && playing && self.screens[i].free && !saving;
+            let whole = i == 0 && self.mode == Mode::Centre;
+            let mut lit = self.wishes.glow && playing && self.screens[i].free && !saving && shines(self.wishes.edges, whole);
             // Whoever has only just come to the desktop gets it later.
             let wait = self.screens[i].since.map_or(Duration::ZERO, |t| LIGHT.saturating_sub(t.elapsed()));
             if lit && !self.screens[i].lit && !wait.is_zero() && self.mode != Mode::Centre {
@@ -832,10 +841,16 @@ impl Music {
             }
             if lit != self.screens[i].lit {
                 self.screens[i].lit = lit;
+                #[cfg(feature = "shots")]
+                beat::say(&format!("light {i} {lit}, over the whole screen {whole}"));
                 if lit {
                     self.screens[i].from = Instant::now();
-                    self.wake(self.screens[i].show, false);
+                    self.wake(self.screens[i].show, whole);
                     self.dj.enter();
+                }
+                // Out of the bar and over the whole screen at once, without a stop at the edges; and back the same way.
+                if i == 0 && !self.wishes.edges {
+                    self.full = lit as u8 as f32;
                 }
                 let time = match (m.reduced, lit) {
                     (true, _) => Duration::ZERO,
@@ -860,7 +875,9 @@ impl Music {
             Mode::Open if self.song.is_none() || !self.wishes.player => self.leave()?,
             Mode::Centre if !here => {
                 self.change(Mode::Rest)?;
-                self.leave()?;
+                if self.mode != Mode::Away {
+                    self.leave()?;
+                }
             }
             Mode::Centre if !playing || !self.wishes.centre => self.change(Mode::Rest)?,
             _ => {}
@@ -880,6 +897,8 @@ impl Music {
         if on == std::mem::replace(&mut self.strip.on, on) {
             return Ok(());
         }
+        #[cfg(feature = "shots")]
+        beat::say(&format!("bar {on}"));
         if on {
             self.wake(self.strip.show, false);
         }
@@ -1166,7 +1185,10 @@ impl Music {
                 u.0 += (v - u.0) * k;
             }
             // Only while the light waits to come, and not when looks change later on.
-            let soon = self.wishes.glow && self.screens[0].free && self.screens[0].since.is_some();
+            let soon = self.wishes.glow && self.screens[0].free && match self.wishes.edges {
+                true => self.screens[0].since.is_some(),
+                false => self.wishes.centre && self.mode == Mode::Rest && self.here() && untouched() + AHEAD > SIT_BACK,
+            };
             self.strip.hint += (soon as u8 as f32 - self.strip.hint) * (1.0 - (-dt / if soon { 0.45 } else { 0.15 }).exp());
             // It gives way faster than it comes back.
             let (to, now) = (self.aim(), self.strip.out);
@@ -1251,6 +1273,10 @@ impl Music {
         (self.spot, self.down) = (None, None);
         self.mask();
         self.arm();
+        // The light is there for the whole screen only, so it comes and goes with it.
+        if !self.wishes.edges && (was == Mode::Centre || to == Mode::Centre) {
+            return self.decide();
+        }
         Ok(())
     }
     fn follow_song(&mut self) -> Result<()> {
@@ -1936,6 +1962,10 @@ fn screens() -> Vec<RECT> {
 }
 /// Returns true when it is to be made anew.
 fn session(cmd: Sender<Cmd>) -> Result<bool> {
+    // Between one screen and the next there may be none for a moment.
+    if !(0..60).any(|_| !screens().is_empty() || { std::thread::sleep(Duration::from_millis(500)); false }) {
+        return Ok(false);
+    }
     unsafe {
         let look = Look::read();
         let hi = GetModuleHandleW(None)?;
@@ -2074,6 +2104,11 @@ mod tests {
         // No jump where it closes.
         let (a, b) = (tone(&all, 0.9999), tone(&all, 0.0));
         assert!((a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs() < 0.01);
+    }
+    #[test]
+    fn without_the_edges_only_the_large_player_has_light() {
+        assert_eq!([(true, false), (true, true), (false, true), (false, false)].map(|(e, w)| shines(e, w)), [true, true, true, false]);
+        assert!(AHEAD < SIT_BACK);
     }
     #[test]
     fn no_two_keys_lie_on_each_other() {

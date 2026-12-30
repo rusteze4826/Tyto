@@ -31,6 +31,7 @@ const T_LIBRARY: usize = 2;
 const T_LOOK_AGAIN: usize = 3;
 const T_ALIVE: usize = 4;
 const T_FRONT: usize = 5;
+const T_SCREENS: usize = 6;
 
 /// Never slowed down: voice, sound, input devices, network and what people use while playing.
 const KEEP: &[&str] = &[
@@ -263,7 +264,7 @@ impl Watch {
             if self.game_mode {
                 quiet_others(&self.sorter, s.pid, &mut s.quiet);
             }
-            if self.auto && rig::here().choice() && gpu::rule(&s.path) == gpu::HIGH && on_card(s.pid) < 50.0 {
+            if self.auto && card.two && gpu::rule(&s.path) == gpu::HIGH && on_card(s.pid) < 50.0 {
                 let t = format!("{} started on the {} chip this time. Close it and open it again, and it gets the {}.", s.name, rig::here().low(), rig::here().high());
                 self.say(&t, "One restart needed");
             }
@@ -372,7 +373,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             with(|w| t = std::mem::take(&mut w.note));
             icon(h, NIM_MODIFY, Some(&t));
         }
+        // A monitor was plugged in, or the laptop taken away from it. Windows needs a moment to sort itself out.
+        WM_DISPLAYCHANGE => {
+            SetTimer(Some(h), T_SCREENS, 5000, None);
+        }
         WM_TIMER => match wp.0 {
+            T_SCREENS => {
+                let _ = KillTimer(Some(h), T_SCREENS);
+                with(|w| w.check(false));
+            }
             T_LIBRARY => with(|w| {
                 w.check(false);
                 if w.game.is_none() {

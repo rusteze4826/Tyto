@@ -7,7 +7,9 @@ Keeps your graphics card's memory for games, on any gaming laptop with Windows. 
 ## What it does
 
 - **Frees video memory.** On many laptops, apps like browsers and chat sit in the memory of the graphics card. Tyto starts
-  them on the chip in the processor and leaves the card to games and 3D programs. You can choose for each app.
+  them on the chip in the processor and leaves the card to games and 3D programs. You can choose for each app. With a monitor
+  plugged into the card this still works, but Windows itself keeps some of the memory. If the graphics switch (MUX) leaves only
+  the card on, apps have nowhere else to go, and Tyto says so.
 - **Game mode and recordings.** While a game runs, other apps step back. Clocks, heat and power are recorded, so you can
   compare your laptop's power modes with real numbers.
 - **Windows options with proof.** Each one says what it does, what it gains and what it costs, and each can be put back.

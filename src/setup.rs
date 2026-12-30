@@ -100,18 +100,8 @@ fn start(exe: &Path, words: &[&str]) -> Option<std::process::Child> {
 /// Every part makes room, whichever copy it is of.
 fn stop() -> bool {
     host::post(app::WATCH, tray::QUIT, 0);
-    // This window has the same class; only another one is asked.
-    if let Some(p) = host::find(app::PANEL).filter(|p| owner(*p) != std::process::id()) {
-        unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(p), WM_CLOSE, Default::default(), Default::default());
-        }
-    }
+    host::post(app::PANEL, WM_CLOSE, 0);
     host::gone(app::WATCH, 80) && host::gone(app::MUSIC, 40)
-}
-fn owner(h: windows::Win32::Foundation::HWND) -> u32 {
-    let mut p = 0;
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(h, Some(&mut p)) };
-    p
 }
 fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
@@ -306,6 +296,9 @@ pub fn page(ui: &mut Ui, m: &Base) {
         }
         Stage::Done => {
             ui.card(|ui| text(ui, &format!("{} is installed", app::NAME), &format!("Its icon is in the tray, next to the clock; Windows may keep it behind the small arrow there. You also find {} in the Start menu.", app::NAME)));
+            if let Some((title, t)) = app::AFTER {
+                ui.card(|ui| text(ui, title, t));
+            }
             if cfg!(feature = "diag") {
                 ui.card(|ui| {
                     text(ui, "The test report is on your desktop", "Open \u{201c}Tyto bug report\u{201d}, select all, copy, and paste it where you were asked to. It holds no names, files or songs of yours. Use Tyto for a while; faults that come later are added to it.");

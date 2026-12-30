@@ -167,14 +167,15 @@ pub fn here() -> &'static Rig {
     static R: OnceLock<Rig> = OnceLock::new();
     R.get_or_init(Rig::read)
 }
-/// The card as it is now. A maker's switch can take it away and bring it back at any time.
-pub fn card_now() -> Option<Chip> {
+/// The chip in the processor and the card as they are now. A maker's switch can take one away and bring it back at any time,
+/// and a monitor that is plugged in may hang on either.
+pub fn now() -> (Option<Chip>, Option<Chip>) {
     #[cfg(feature = "shots")]
     if let Some(r) = pretended() {
         let real = sort(chips()).1;
-        return r.card.map(|c| Chip { luid: real.map_or(LUID::default(), |x| x.luid), ..c });
+        return (r.inner, r.card.map(|c| Chip { luid: real.map_or(LUID::default(), |x| x.luid), ..c }));
     }
-    sort(chips()).1
+    sort(chips())
 }
 /// Another laptop, for looking at how that turns out: maker|model|processor|chip in it|card|its MB|screen on the card (0/1).
 #[cfg(feature = "shots")]
@@ -185,8 +186,10 @@ fn pretended() -> Option<Rig> {
         let n = name.to_lowercase();
         Chip { vendor: if n.contains("nvidia") { NVIDIA } else if n.contains("intel") { INTEL } else { AMD }, id: 0, name: name.into(), mb, screen, luid: LUID::default() }
     });
-    let on_card = p.get(6) == Some(&"1");
-    Some(Rig { maker: maker(p.first()?), model: p.get(1)?.to_string(), cpu: p.get(2)?.to_string(), inner: of(p.get(3)?, 512.0, !on_card), card: of(p.get(4)?, p.get(5)?.parse().ok()?, on_card) })
+    // 1: the laptop's own screen hangs on the card. 2: only a monitor does.
+    let on_card = p.get(6).is_some_and(|s| ["1", "2"].contains(s));
+    let own = p.get(6) == Some(&"1");
+    Some(Rig { maker: maker(p.first()?), model: p.get(1)?.to_string(), cpu: p.get(2)?.to_string(), inner: of(p.get(3)?, 512.0, !own), card: of(p.get(4)?, p.get(5)?.parse().ok()?, on_card) })
 }
 
 // ---- Memory ----

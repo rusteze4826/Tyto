@@ -191,6 +191,16 @@ impl<'a> Ui<'a> {
         let to = if m.is_busy(&id) { on } else { !on };
         self.option(m, &id, Act::Set(s, to), name, what, on);
     }
+    /// The same where it cannot be had: faint, with the reason, and nothing happens on a click.
+    pub fn denied(&mut self, name: &str, why: &str) {
+        let (y0, w) = (self.y, self.w - 2.0 * IN - 54.0);
+        let h = self.para(why, self.x + IN, y0 + 33.0, w, 12.0, 400, self.pal.dim);
+        self.line(name, rect(self.x + IN, y0 + 12.0, w, 20.0), 13.5, 600, self.pal.dim, Align::Left);
+        let x = self.x + self.w - IN - 42.0;
+        self.fill(rect(x, y0 + 14.0, 42.0, 24.0), 12.0, self.pal.track);
+        self.fill(rect(x + 3.5, y0 + 17.5, 17.0, 17.0), 8.5, self.pal.text.alpha(0.16));
+        self.y = y0 + h + 46.0;
+    }
     pub fn option(&mut self, m: &Base, id: &str, act: Act, name: &str, what: &str, on: bool) {
         let (y0, w) = (self.y, self.w - 2.0 * IN - 54.0);
         let h = self.para(what, self.x + IN, y0 + 33.0, w, 12.0, 400, self.pal.dim);

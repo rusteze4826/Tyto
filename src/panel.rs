@@ -32,7 +32,6 @@ use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
 
-use crate::app::PANEL as CLASS;
 const NEWS: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const T_LEAVE: usize = 1;
@@ -180,6 +179,14 @@ impl Panel {
         self.top = top;
         (self.seen, self.total, self.hits) = (seen, total, hits);
         if changed || new_page {
+            // The window is no larger than what is seen of it: around it, clicks belong to others. Its foot stays where it is.
+            unsafe {
+                let (mut r, tall) = (RECT::default(), (h * s) as i32 + 2 * reach(s));
+                if GetWindowRect(self.hwnd, &mut r).is_ok() && r.bottom - r.top != tall {
+                    let _ = SetWindowPos(self.hwnd, None, r.left, r.bottom - tall, r.right - r.left, tall, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                self.anchor.1 = (tall - reach(s)) as f32;
+            }
             let shape = Shape { rect: rect(self.anchor.0 - W * s / 2.0, self.anchor.1 - h * s, W * s, h * s), radius: RADIUS * s };
             self.glass.move_to(shape, None)?;
             self.glass.pin(&self.stack, W * s, h * s)?;
@@ -512,7 +519,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
             SetTimer(Some(h), T_LOOKS, 300, None);
         }
-        WM_CLOSE | WM_DISPLAYCHANGE | WM_DPICHANGED => with(|p| {
+        // What is under way is seen to its end; only the window comes along to the screen that is left.
+        WM_DISPLAYCHANGE | WM_DPICHANGED => with(|p| {
+            if p.model.page == Page::Setup || p.model.busy.is_some() {
+                into_view(h);
+            } else {
+                let _ = p.close();
+            }
+        }),
+        WM_CLOSE => with(|p| {
             let _ = p.close();
         }),
         WM_DESTROY => PostQuitMessage(0),
@@ -521,10 +536,25 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     LRESULT(0)
 }
 
+/// How far the shadow goes.
+fn reach(scale: f32) -> i32 {
+    (34.0 * scale).round() as i32
+}
+/// The screen it was on may be gone.
+fn into_view(h: HWND) {
+    unsafe {
+        let (mut r, mut m) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
+        if GetWindowRect(h, &mut r).is_ok() && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() {
+            let w = m.rcWork;
+            let _ = SetWindowPos(h, None, r.left.min(w.right - (r.right - r.left)).max(w.left), r.top.min(w.bottom - (r.bottom - r.top)).max(w.top), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
 /// `x`: where on the screen it was asked for; `None` puts it in the corner of the tray.
 pub fn run(x: Option<i32>, page: Page) -> Result<()> {
+    let class = if page == Page::Setup { app::INSTALL } else { app::PANEL };
     unsafe {
-        if let Ok(h) = FindWindowW(CLASS, None) {
+        if let Ok(h) = FindWindowW(class, None) {
             let _ = SetForegroundWindow(h);
             return Ok(());
         }
@@ -532,20 +562,20 @@ pub fn run(x: Option<i32>, page: Page) -> Result<()> {
         let _queue = host::queue()?;
         let look = Look::read();
         let hi = GetModuleHandleW(None)?;
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: CLASS, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: x.unwrap_or(0), y: 0 }, if x.is_some() { MONITOR_DEFAULTTONEAREST } else { MONITOR_DEFAULTTOPRIMARY }), &mut mi);
         let (full, free) = (mi.rcMonitor, mi.rcWork);
         // The installer is a window like any other, in the middle and on the taskbar.
         let alone = page == Page::Setup;
         let kind = if alone { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW | WS_EX_TOPMOST };
-        let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | kind, CLASS, &HSTRING::from(app::NAME), WS_POPUP, free.left, free.top, 10, 10, None, None, Some(hi.into()), None)?;
+        let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | kind, class, &HSTRING::from(app::NAME), WS_POPUP, free.left, free.top, 10, 10, None, None, Some(hi.into()), None)?;
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0 * look.size;
         // Above Smooth's bar when it runs, else just off the taskbar.
         let smooth = sys::processes().iter().any(|p| p.1.eq_ignore_ascii_case("smooth.exe"));
         let gap = |clear: f32, edge: i32, work: i32| ((clear * scale) as i32 - (edge - work).abs()).max((12.0 * scale) as i32);
         let clear = if smooth { 54.0 + if look.magnify { 16.0 } else { 0.0 } } else { 12.0 };
-        let reach = (34.0 * scale).round() as i32;
+        let reach = reach(scale);
         let room = ((free.bottom - free.top) as f32 / scale - clear - 12.0).min(TALL);
         let (w, h) = ((W * scale) as i32 + 2 * reach, (room * scale) as i32 + 2 * reach);
         let middle = x.unwrap_or(free.right).clamp(free.left + w / 2 - reach + 12, free.right - w / 2 + reach - 12);
