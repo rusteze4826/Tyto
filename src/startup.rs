@@ -171,7 +171,7 @@ pub fn smooth_now() {
             Some((_, true)) => state::set(FIRST, false),
             Some((exe, _)) if !sys::processes().iter().any(|p| p.1.eq_ignore_ascii_case("smooth.exe")) => {
                 use std::os::windows::process::CommandExt;
-                let _ = std::process::Command::new(&exe).current_dir(sys::home()).creation_flags(windows::Win32::System::Threading::NORMAL_PRIORITY_CLASS.0).spawn();
+                let _ = std::process::Command::new(&exe).current_dir(std::path::Path::new(&exe).parent().unwrap_or(std::path::Path::new(r"C:\"))).creation_flags(windows::Win32::System::Threading::NORMAL_PRIORITY_CLASS.0).spawn();
             }
             _ => {}
         }
