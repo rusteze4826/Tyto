@@ -251,7 +251,7 @@ pub struct Light {
     pub visual: SpriteVisual,
     kit: Rc<Kit>,
     swap: IDXGISwapChain2,
-    view: ID3D11RenderTargetView,
+    view: RefCell<Option<ID3D11RenderTargetView>>,
     /// Windows says here that it is ready for the next picture.
     pub ready: HANDLE,
     /// How large it can get, and how large it is drawn now. Windows stretches either over the screen.
@@ -271,15 +271,14 @@ impl Light {
                 Scaling: DXGI_SCALING_STRETCH, SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD, AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED, Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32, ..Default::default()
             }, None)?.cast()?;
             swap.SetMaximumFrameLatency(1)?;
-            let (picture, mut view): (ID3D11Texture2D, _) = (swap.GetBuffer(0)?, None);
-            kit.dev.CreateRenderTargetView(&picture, None, Some(&mut view))?;
+            let view = canvas(&kit.dev, &swap)?;
             let brush = gfx.compositor.CreateSurfaceBrushWithSurface(&gfx.compositor.cast::<ICompositorInterop>()?.CreateCompositionSurfaceForSwapChain(&swap)?)?;
             brush.SetStretch(CompositionStretch::Fill)?;
             brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
             let visual = gfx.compositor.CreateSpriteVisual()?;
             visual.SetSize(Vector2 { X: w, Y: h })?;
             visual.SetBrush(&brush)?;
-            Ok(Light { visual, kit: kit.clone(), ready: swap.GetFrameLatencyWaitableObject(), swap, view: view.ok_or_else(Error::empty)?, most: size, size: Cell::new(size), every: every(hz) })
+            Ok(Light { visual, kit: kit.clone(), ready: swap.GetFrameLatencyWaitableObject(), swap, view: RefCell::new(Some(view)), most: size, size: Cell::new(size), every: every(hz) })
         }
     }
     /// All of it, for what is drawn as large as it is shown.
@@ -287,16 +286,30 @@ impl Light {
         (self.most.0 as f32, self.most.1 as f32)
     }
     /// Makes it as large as these looks need. Returns how large that is.
+    ///
+    /// The picture itself changes its size. Only showing a part of it would be cheaper, but where one chip draws and the screen
+    /// hangs on another, Windows shows all of it regardless: the new light in one corner, and around it what was there before.
     pub fn fit(&self, looks: [usize; 2]) -> (f32, f32) {
         let k = (high(looks[0]).max(high(looks[1])) / self.most.0.min(self.most.1) as f32).min(1.0) * self.kit.ease().0;
         let to = ((self.most.0 as f32 * k) as u32, (self.most.1 as f32 * k) as u32);
-        if to != self.size.get() && unsafe { self.swap.SetSourceSize(to.0, to.1) }.is_ok() {
-            self.size.set(to);
+        if to != self.size.get() {
+            // Nobody may hold on to the old one.
+            self.view.replace(None);
+            unsafe {
+                self.kit.ctx.ClearState();
+                self.kit.ctx.Flush();
+                if self.swap.ResizeBuffers(0, to.0, to.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT).is_ok() {
+                    self.size.set(to);
+                }
+            }
         }
         (self.size.get().0 as f32, self.size.get().1 as f32)
     }
     pub fn draw(&self, s: &mut Sheet, coats: &[Coat]) -> Result<()> {
-        self.kit.draw(&self.view, self.size.get(), s, coats)?;
+        if self.view.borrow().is_none() {
+            self.view.replace(Some(canvas(&self.kit.dev, &self.swap)?));
+        }
+        self.kit.draw(self.view.borrow().as_ref().ok_or_else(Error::empty)?, self.size.get(), s, coats)?;
         let slower = if coats[0].look == STRIP { 0 } else { self.kit.ease().1 };
         unsafe { self.swap.Present((self.every + slower).min(4), DXGI_PRESENT(0)).ok() }
     }
@@ -306,6 +319,14 @@ impl Drop for Light {
         unsafe {
             let _ = CloseHandle(self.ready);
         }
+    }
+}
+/// What is painted on, for the picture as large as it is now.
+fn canvas(dev: &ID3D11Device, swap: &IDXGISwapChain2) -> Result<ID3D11RenderTargetView> {
+    unsafe {
+        let (picture, mut view): (ID3D11Texture2D, _) = (swap.GetBuffer(0)?, None);
+        dev.CreateRenderTargetView(&picture, None, Some(&mut view))?;
+        view.ok_or_else(Error::empty)
     }
 }
 /// How many pictures of the screen each of ours stays.
@@ -536,6 +557,32 @@ mod tests {
             assert_eq!(ease(step + 1, there, 99.0), step + 1, "{step}");
         }
         assert_eq!(ease(2, 1.0, 9.0), 1);
+    }
+    /// Whatever Windows shows of it, there is never more to it than what was just drawn.
+    #[test]
+    fn the_picture_is_as_large_as_what_is_drawn() {
+        let _queue = crate::host::queue().unwrap();
+        let gfx = Gfx::new().unwrap();
+        let kit = Kit::new(&gfx).unwrap();
+        let named = |n: &str| LOOKS.iter().position(|l| l.0 == n).unwrap();
+        let (mist, lines, ink) = (named("silk"), named("volt"), named("pistons"));
+        for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0), (2560.0, 1600.0), (3840.0, 2160.0), (3440.0, 1440.0), (1080.0, 1920.0), (1366.0, 768.0)] {
+            let light = Light::new(&gfx, &kit, (w, h), 60).unwrap();
+            let mut seen = vec![];
+            for (step, looks) in [(0, [ink, ink]), (0, [lines, lines]), (1, [lines, ink]), (3, [mist, mist]), (1, [mist, mist]), (0, [mist, ink])] {
+                if let Some(m) = &kit.meter {
+                    m.step.set(step);
+                }
+                let size = light.fit(looks);
+                let mut sheet = crate::dj::Dj::new(5).sheet(size, 0.0, 1.0);
+                light.draw(&mut sheet, &[Coat { look: looks[1], tones: crate::look::rainbow(), full: 0.0, role: Role::Stays, pass: (1.0, 0, 0.0), wild: 0.0 }]).unwrap();
+                let is = unsafe { light.swap.GetDesc1() }.unwrap();
+                assert_eq!((is.Width as f32, is.Height as f32), size, "{w} x {h}, step {step}");
+                assert!((size.0 / size.1 / (w / h) - 1.0).abs() < 0.01, "{size:?} is bent on {w} x {h}");
+                seen.push(is.Height);
+            }
+            assert!(seen[1] < seen[0] && seen[3] < seen[1], "smaller ones are smaller: {seen:?}");
+        }
     }
     #[test]
     fn every_screen_gets_a_pace_that_fits() {
