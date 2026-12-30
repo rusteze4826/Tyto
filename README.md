@@ -1,0 +1,68 @@
+# Tyto
+
+Keeps your graphics card's memory for games, on any gaming laptop with Windows. Named after the genus of the barn owl.
+
+**[Download Tyto-Setup.exe](https://github.com/rusteze4826/Tyto/releases/latest/download/Tyto-Setup.exe)** &nbsp;·&nbsp; only want the music light? See [Tyto Visualizer](https://github.com/rusteze4826/Tyto-Visualizer).
+
+## What it does
+
+- **Frees video memory.** On many laptops, apps like browsers and chat sit in the memory of the graphics card. Tyto starts
+  them on the chip in the processor and leaves the card to games and 3D programs. You can choose for each app.
+- **Game mode and recordings.** While a game runs, other apps step back. Clocks, heat and power are recorded, so you can
+  compare your laptop's power modes with real numbers.
+- **Windows options with proof.** Each one says what it does, what it gains and what it costs, and each can be put back.
+- **A look at your laptop.** Chips, memory modules and refresh rate, with a hint when speed lies idle, such as a single memory
+  module or a screen that does not run at its best rate.
+- **File wheel.** Move the pointer to the left edge for recent files, folders by kind and your most used apps.
+- **Music light.** Listens to the song and picks one of 78 drawings that suits it.
+
+![Six of the drawings](pictures/visuals.jpg)
+
+## What it runs on
+
+Windows 11, or Windows 10 from version 2004. Made for laptops from 2020 on with an NVIDIA GeForce card and an Intel or AMD
+processor. With an AMD or Intel graphics card, the parts that use NVIDIA's driver are left out. Tyto knows where ASUS, Lenovo,
+HP, Dell, Alienware, MSI, Acer, Gigabyte and Razer keep their graphics switch, and does not touch your laptop's power modes,
+fans or firmware.
+
+It has been tested for a long time on one laptop, with an RTX 30 card and a Ryzen processor. Others were simulated. If
+something is off on yours, please open an issue with the text from **Copy report**.
+
+## Install
+
+Run the setup. It needs no administrator. The file is not signed with a paid certificate, so Windows SmartScreen may say it
+does not know the publisher: **More info**, then **Run anyway**. Remove it like any other app under Settings, Apps; it offers
+to put every change back first.
+
+## Updates
+
+Tyto asks this page once a day whether there is a newer release, never during a game. The question carries nothing about you
+or your PC. A new version is only installed when its signature matches the key built into the program, and the old one comes
+back if the new one does not start. You can switch this off.
+
+## Privacy
+
+There is no account and no telemetry. Settings stay in a `data` folder beside the program. The visualiser listens to what
+your PC plays to draw it; the sound is thrown away at once and never leaves the PC.
+
+## Build it yourself
+
+You need Rust with the `stable-x86_64-pc-windows-gnu` toolchain, and nothing else.
+
+```powershell
+.\build.ps1 -Test
+.\build.ps1
+```
+
+The installer ends up in `out`.
+
+## Thanks to Smooth
+
+The glass look and the motion come from **[Smooth](https://github.com/fursonek/smooth)**, a taskbar for Windows, and Tyto
+is made to sit beside it. The folder `smooth` holds three of its building blocks, used under MIT or Apache-2.0. Tyto is a
+separate project and is not made or endorsed by the authors of Smooth. You do not need Smooth to use it.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Names of products and companies belong to their owners, none of whom has anything to do with
+this project.

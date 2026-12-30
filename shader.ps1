@@ -1,0 +1,32 @@
+# Turns src\light.hlsl into what the graphics chip reads, with the compiler that is part of Windows. build.ps1 calls it.
+param([switch]$Force)
+$ErrorActionPreference = 'Stop'
+$from = "$PSScriptRoot\src\light.hlsl"
+$to = "$PSScriptRoot\src\light.bin"
+$stamp = (Get-Item -LiteralPath $from).LastWriteTimeUtc
+if (-not $Force -and (Test-Path -LiteralPath $to) -and (Get-Item -LiteralPath $to).LastWriteTimeUtc -ge $stamp) { exit 0 }
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Runtime.InteropServices;
+public static class Hlsl {
+  [ComImport, Guid("8BA5FB08-5195-40E2-AC58-0D989C3A0102"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IBlob { [PreserveSig] IntPtr Data(); [PreserveSig] IntPtr Size(); }
+  [DllImport("d3dcompiler_47.dll")] static extern int D3DCompile(byte[] src, IntPtr n, [MarshalAs(UnmanagedType.LPStr)] string name, IntPtr defs, IntPtr inc, [MarshalAs(UnmanagedType.LPStr)] string entry, [MarshalAs(UnmanagedType.LPStr)] string target, uint flags, uint more, out IBlob code, out IBlob errors);
+  [DllImport("d3dcompiler_47.dll")] static extern int D3DStripShader(byte[] code, IntPtr n, uint what, out IBlob less);
+  static byte[] Read(IBlob b) { var a = new byte[(int)b.Size()]; Marshal.Copy(b.Data(), a, 0, a.Length); return a; }
+  static byte[] Make(string from, string entry, string target) {
+    var src = File.ReadAllBytes(from); IBlob code, err;
+    int r = D3DCompile(src, (IntPtr)src.Length, "light.hlsl", IntPtr.Zero, IntPtr.Zero, entry, target, 0x8000, 0, out code, out err); // optimise as far as it goes
+    string say = err == null ? "" : System.Text.Encoding.ASCII.GetString(Read(err)).TrimEnd('\0', '\n');
+    if (r < 0) throw new Exception(say);
+    // Names and notes for people who look for faults are of no use to the chip.
+    var all = Read(code); IBlob less; return D3DStripShader(all, (IntPtr)all.Length, 7, out less) < 0 ? all : Read(less);
+  }
+  // The first is for the corners, the others are the looks and the bar. Each has its length before it.
+  public static string All(string from, int looks, string to) {
+    using (var w = new BinaryWriter(File.Create(to))) {
+      for (int i = -1; i < looks; i++) { var b = i < 0 ? Make(from, "vs", "vs_5_0") : Make(from, "p" + i, "ps_5_0"); w.Write(b.Length); w.Write(b); }
+      return "light.bin: " + w.BaseStream.Position + " bytes";
+    }
+  }
+}
+'@
+try { [Hlsl]::All($from, 79, $to) } catch { if (Test-Path -LiteralPath $to) { Remove-Item -LiteralPath $to }; throw }

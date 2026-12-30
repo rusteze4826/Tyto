@@ -1,0 +1,546 @@
+//! Draws the light: one small picture per screen that Windows stretches over it. Light has no edges, so nobody sees that it
+//! is small, and the graphics chip has a quarter of the work.
+//!
+//! It is never drawn sooner than Windows has shown the last one, so the clock of the screen sets the pace: every one, second,
+//! third or fourth picture of it, whichever is closest to 75 a second.
+use crate::dj::{wear, Sheet, DEEP, HIS, LOOKS};
+use smooth_shapes::color::Color;
+use std::cell::Cell;
+use smooth_compose::Gfx;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Instant;
+use windows::core::*;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::System::WinRT::Composition::ICompositorInterop;
+use windows::UI::Composition::*;
+use windows_numerics::Vector2;
+
+/// The programs for the graphics chip, as shader.ps1 leaves them.
+static PROGRAMS: &[u8] = include_bytes!("light.bin");
+fn program(n: usize) -> &'static [u8] {
+    let mut at = 0;
+    for i in 0.. {
+        let long = u32::from_le_bytes(PROGRAMS[at..at + 4].try_into().unwrap()) as usize;
+        if i == n {
+            return &PROGRAMS[at + 4..at + 4 + long];
+        }
+        at += 4 + long;
+    }
+    unreachable!()
+}
+/// How high the picture is, at most. Mist is as good when it is small, lines need more, and ink the most.
+const MIST: f32 = 288.0;
+const HAZE: f32 = 384.0;
+const LINES: f32 = 540.0;
+const INK: f32 = 648.0;
+fn high(look: usize) -> f32 {
+    match LOOKS[look].0 {
+        "silk" | "smoke" => MIST,
+        // Their colours pass into one another, so nobody can tell.
+        "chrome" | "lake" | "purge" => LINES,
+        // Every dot of a room is dear.
+        _ if look >= DEEP => LINES,
+        "aurora" | "beams" => HAZE,
+        _ if look >= HIS => INK,
+        _ => LINES,
+    }
+}
+/// Not a look but the bar at the top, whose program comes after all of theirs.
+pub const STRIP: usize = LOOKS.len();
+/// What the bar needs to know besides, which has this size: it shows an eighth of the height of the screen.
+pub fn small(mut s: Sheet, (w, h): (f32, f32)) -> Sheet {
+    (s[5][2], s[5][3]) = (s[0][1] * 0.125 / h, w);
+    s
+}
+/// How large the pictures are when the graphics chip is short of breath, and whether they come less often too. The first is
+/// what every chip gets that manages it.
+const EASE: [(f32, u32); 4] = [(1.0, 0), (0.8, 0), (0.62, 0), (0.5, 1)];
+/// Thousandths of a second for one picture: above the first it is too much for a small chip, below the second there is room.
+const HEAVY: f32 = 7.0;
+const EASY: f32 = 4.2;
+/// Where to go from a step, with what a picture costs there and how many seconds it has been so.
+fn ease(step: usize, ms: f32, seconds: f32) -> usize {
+    if ms > HEAVY && seconds > 2.0 && step + 1 < EASE.len() {
+        return step + 1;
+    }
+    // Only back when it would not be too much there again.
+    let grows = |to: usize| (EASE[to].0 / EASE[step].0).powi(2);
+    if step > 0 && seconds > 8.0 && ms * grows(step - 1) < EASY { step - 1 } else { step }
+}
+/// Times the graphics chip itself, a few times a second.
+struct Meter {
+    steady: ID3D11Query,
+    from: ID3D11Query,
+    till: ID3D11Query,
+    waits: Cell<bool>,
+    n: Cell<u32>,
+    ms: Cell<f32>,
+    step: Cell<usize>,
+    since: Cell<Instant>,
+}
+impl Meter {
+    fn new(dev: &ID3D11Device) -> Option<Meter> {
+        let clock = |kind| unsafe {
+            let mut q = None;
+            dev.CreateQuery(&D3D11_QUERY_DESC { Query: kind, MiscFlags: 0 }, Some(&mut q)).ok()?;
+            q
+        };
+        Some(Meter { steady: clock(D3D11_QUERY_TIMESTAMP_DISJOINT)?, from: clock(D3D11_QUERY_TIMESTAMP)?, till: clock(D3D11_QUERY_TIMESTAMP)?, waits: Cell::new(false), n: Cell::new(0), ms: Cell::new(0.0), step: Cell::new(0), since: Cell::new(Instant::now()) })
+    }
+    /// Whether the picture that comes now is timed.
+    fn begin(&self, c: &ID3D11DeviceContext) -> bool {
+        self.n.set(self.n.get().wrapping_add(1));
+        let on = !self.waits.get() && self.n.get() % 8 == 0;
+        if on {
+            unsafe {
+                c.Begin(&self.steady);
+                c.End(&self.from);
+            }
+        }
+        on
+    }
+    fn end(&self, c: &ID3D11DeviceContext) {
+        unsafe {
+            c.End(&self.till);
+            c.End(&self.steady);
+        }
+        self.waits.set(true);
+    }
+    /// Takes the answer if it is there; nobody waits for it.
+    fn read(&self, c: &ID3D11DeviceContext) {
+        if !self.waits.get() {
+            return;
+        }
+        let (mut a, mut b, mut d) = (0u64, 0u64, D3D11_QUERY_DATA_TIMESTAMP_DISJOINT::default());
+        let get = |q: &ID3D11Query, to: *mut std::ffi::c_void, n: usize| unsafe { c.GetData(q, Some(to), n as u32, D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32) }.is_ok();
+        if !get(&self.steady, &mut d as *mut _ as _, size_of_val(&d)) || d.Frequency == 0 {
+            return;
+        }
+        get(&self.from, &mut a as *mut _ as _, 8);
+        get(&self.till, &mut b as *mut _ as _, 8);
+        self.waits.set(false);
+        if d.Disjoint.as_bool() || a == 0 || b < a {
+            return;
+        }
+        let (now, was) = ((b - a) as f32 / d.Frequency as f32 * 1000.0, self.ms.get());
+        self.ms.set(if was == 0.0 { now } else { was + (now.min(60.0) - was) * 0.12 });
+        let step = ease(self.step.get(), self.ms.get(), self.since.get().elapsed().as_secs_f32());
+        if step != self.step.replace(step) {
+            self.since.set(Instant::now());
+            self.ms.set(0.0);
+            crate::fault::log(&format!("light: step {step} after {:.1} ms", was));
+        }
+    }
+}
+
+/// One look to be drawn.
+pub struct Coat {
+    pub look: usize,
+    pub tones: [Color; 5],
+    /// How far it fills the screen.
+    pub full: f32,
+    pub role: Role,
+    /// How far what comes is there, in which way it comes, and a number that makes no two times alike.
+    pub pass: (f32, usize, f32),
+    /// How far it may take all the colours there are, whatever its own are.
+    pub wild: f32,
+}
+/// Whether it is alone, makes room, or is laid over what was drawn before.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Role {
+    Stays,
+    Goes,
+    Comes,
+}
+
+/// What all screens share.
+pub struct Kit {
+    dev: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    corners: ID3D11VertexShader,
+    /// Each is made when it is first needed.
+    looks: RefCell<[Option<ID3D11PixelShader>; STRIP + 1]>,
+    now: ID3D11Buffer,
+    blend: ID3D11BlendState,
+    meter: Option<Meter>,
+}
+impl Kit {
+    pub fn new(gfx: &Gfx) -> Result<Rc<Kit>> {
+        unsafe {
+            let dev = gfx.d3d();
+            let (ctx, mut corners, mut now, mut blend) = (dev.GetImmediateContext()?, None, None, None);
+            dev.CreateVertexShader(program(0), None, Some(&mut corners))?;
+            let size = D3D11_BUFFER_DESC { ByteWidth: size_of::<Sheet>() as u32, Usage: D3D11_USAGE_DYNAMIC, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32, ..Default::default() };
+            dev.CreateBuffer(&size, None, Some(&mut now))?;
+            // The second look is laid over the first by as much as it has come, which its program says for every dot.
+            let mut b = D3D11_BLEND_DESC::default();
+            b.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: true.into(), SrcBlend: D3D11_BLEND_SRC1_COLOR, DestBlend: D3D11_BLEND_INV_SRC1_COLOR, BlendOp: D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D11_BLEND_SRC1_ALPHA, DestBlendAlpha: D3D11_BLEND_INV_SRC1_ALPHA, BlendOpAlpha: D3D11_BLEND_OP_ADD, RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+            dev.CreateBlendState(&b, Some(&mut blend))?;
+            let missing = Error::empty;
+            Ok(Rc::new(Kit { meter: Meter::new(&dev), dev, ctx, corners: corners.ok_or_else(missing)?, looks: RefCell::new([const { None }; STRIP + 1]), now: now.ok_or_else(missing)?, blend: blend.ok_or_else(missing)? }))
+        }
+    }
+    fn look(&self, n: usize) -> Result<ID3D11PixelShader> {
+        let slot = &mut self.looks.borrow_mut()[n];
+        if slot.is_none() {
+            unsafe { self.dev.CreatePixelShader(program(n + 1), None, Some(slot))? };
+        }
+        slot.clone().ok_or_else(Error::empty)
+    }
+    fn ease(&self) -> (f32, u32) {
+        EASE[self.meter.as_ref().map_or(0, |m| m.step.get())]
+    }
+    /// The chip is too small for whole rooms.
+    pub fn weak(&self) -> bool {
+        self.ease().0 < 0.7
+    }
+    /// Has everything ready for a look before it is seen, so its first picture is not late.
+    pub fn has(&self, look: usize) -> bool {
+        self.looks.borrow().get(look).is_none_or(|l| l.is_some())
+    }
+    pub fn warm(&self, n: usize) {
+        if n < LOOKS.len() {
+            let _ = self.look(n);
+        }
+    }
+    fn draw(&self, to: &ID3D11RenderTargetView, (w, h): (u32, u32), s: &mut Sheet, coats: &[Coat]) -> Result<()> {
+        unsafe {
+            let c = &self.ctx;
+            // The bar costs next to nothing and says nothing about the rest.
+            let timed = self.meter.as_ref().filter(|_| coats[0].look != STRIP).filter(|m| { m.read(c); m.begin(c) });
+            // Direct2D paints with the same device, so nothing is taken for granted.
+            c.ClearState();
+            c.OMSetRenderTargets(Some(&[Some(to.clone())]), None);
+            c.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: w as f32, Height: h as f32, MaxDepth: 1.0, ..Default::default() }]));
+            c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            c.VSSetShader(&self.corners, None);
+            c.PSSetConstantBuffers(0, Some(&[Some(self.now.clone())]));
+            for p in coats {
+                wear(s, &p.tones);
+                s[0][3] = p.full;
+                for (to, v) in s[16..].iter_mut().zip([p.pass.0, p.pass.1 as f32, p.role as u32 as f32, p.pass.2]) {
+                    to[3] = v;
+                }
+                s[20][3] = p.wild;
+                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                c.Map(&self.now, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m))?;
+                std::ptr::copy_nonoverlapping(s.as_ptr() as *const u8, m.pData as *mut u8, size_of::<Sheet>());
+                c.Unmap(&self.now, 0);
+                c.OMSetBlendState(if p.role == Role::Comes { Some(&self.blend) } else { None }, None, u32::MAX);
+                c.PSSetShader(&self.look(p.look)?, None);
+                c.Draw(3, 0);
+            }
+            if let Some(m) = timed {
+                m.end(c);
+            }
+            c.ClearState();
+            Ok(())
+        }
+    }
+}
+
+pub struct Light {
+    pub visual: SpriteVisual,
+    kit: Rc<Kit>,
+    swap: IDXGISwapChain2,
+    view: ID3D11RenderTargetView,
+    /// Windows says here that it is ready for the next picture.
+    pub ready: HANDLE,
+    /// How large it can get, and how large it is drawn now. Windows stretches either over the screen.
+    most: (u32, u32),
+    size: Cell<(u32, u32)>,
+    every: u32,
+}
+impl Light {
+    /// For a screen of this size that shows `hz` pictures a second.
+    pub fn new(gfx: &Gfx, kit: &Rc<Kit>, (w, h): (f32, f32), hz: u32) -> Result<Light> {
+        unsafe {
+            let k = (INK / h.min(w)).min(1.0);
+            let size = ((w * k) as u32, (h * k) as u32);
+            let to: IDXGIFactory2 = kit.dev.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()?;
+            let swap: IDXGISwapChain2 = to.CreateSwapChainForComposition(&kit.dev, &DXGI_SWAP_CHAIN_DESC1 {
+                Width: size.0, Height: size.1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT, BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH, SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD, AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED, Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32, ..Default::default()
+            }, None)?.cast()?;
+            swap.SetMaximumFrameLatency(1)?;
+            let (picture, mut view): (ID3D11Texture2D, _) = (swap.GetBuffer(0)?, None);
+            kit.dev.CreateRenderTargetView(&picture, None, Some(&mut view))?;
+            let brush = gfx.compositor.CreateSurfaceBrushWithSurface(&gfx.compositor.cast::<ICompositorInterop>()?.CreateCompositionSurfaceForSwapChain(&swap)?)?;
+            brush.SetStretch(CompositionStretch::Fill)?;
+            brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
+            let visual = gfx.compositor.CreateSpriteVisual()?;
+            visual.SetSize(Vector2 { X: w, Y: h })?;
+            visual.SetBrush(&brush)?;
+            Ok(Light { visual, kit: kit.clone(), ready: swap.GetFrameLatencyWaitableObject(), swap, view: view.ok_or_else(Error::empty)?, most: size, size: Cell::new(size), every: every(hz) })
+        }
+    }
+    /// All of it, for what is drawn as large as it is shown.
+    pub fn whole(&self) -> (f32, f32) {
+        (self.most.0 as f32, self.most.1 as f32)
+    }
+    /// Makes it as large as these looks need. Returns how large that is.
+    pub fn fit(&self, looks: [usize; 2]) -> (f32, f32) {
+        let k = (high(looks[0]).max(high(looks[1])) / self.most.0.min(self.most.1) as f32).min(1.0) * self.kit.ease().0;
+        let to = ((self.most.0 as f32 * k) as u32, (self.most.1 as f32 * k) as u32);
+        if to != self.size.get() && unsafe { self.swap.SetSourceSize(to.0, to.1) }.is_ok() {
+            self.size.set(to);
+        }
+        (self.size.get().0 as f32, self.size.get().1 as f32)
+    }
+    pub fn draw(&self, s: &mut Sheet, coats: &[Coat]) -> Result<()> {
+        self.kit.draw(&self.view, self.size.get(), s, coats)?;
+        let slower = if coats[0].look == STRIP { 0 } else { self.kit.ease().1 };
+        unsafe { self.swap.Present((self.every + slower).min(4), DXGI_PRESENT(0)).ok() }
+    }
+}
+impl Drop for Light {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.ready);
+        }
+    }
+}
+/// How many pictures of the screen each of ours stays.
+fn every(hz: u32) -> u32 {
+    ((hz as f32 / 75.0).round() as u32).clamp(1, 4)
+}
+
+/// Every look once on the whole screen, with how long the graphics chip took, for the report.
+#[cfg(feature = "diag")]
+pub fn probe(say: &dyn Fn(String)) -> Result<()> {
+    let _queue = crate::host::queue()?;
+    let gfx = Gfx::new()?;
+    let mut kit = Kit::new(&gfx)?;
+    // It has a clock of its own here.
+    let meter = Rc::get_mut(&mut kit).and_then(|k| k.meter.take());
+    let dev = &kit.dev;
+    unsafe {
+        let d = dev.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()?;
+        say(format!("painted by {} ({:04x}), level {:#x}, clock there {}", crate::sys::text(&d.Description), d.VendorId, dev.GetFeatureLevel().0, meter.is_some()));
+        let size = (1280u32, 720u32);
+        let (mut paint, mut view): (Option<ID3D11Texture2D>, _) = (None, None);
+        dev.CreateTexture2D(&D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, CPUAccessFlags: 0, MiscFlags: 0 }, None, Some(&mut paint))?;
+        dev.CreateRenderTargetView(paint.as_ref().ok_or_else(Error::empty)?, None, Some(&mut view))?;
+        let (view, meter) = (view.ok_or_else(Error::empty)?, meter.ok_or_else(Error::empty)?);
+        let mut all: Vec<(f32, String)> = vec![];
+        for n in 0..=STRIP {
+            let name = LOOKS.get(n).map_or("bar", |l| l.0);
+            let mut dj = crate::dj::Dj::new(5);
+            dj.step(&crate::ear::Heard { bands: [0.6; 5], bars: [0.5; 24], energy: 0.6, ..crate::ear::Heard::REST }, 0.3, 1.0);
+            let mut sheet = dj.sheet((size.0 as f32, size.1 as f32), 1.0, 1.0);
+            let t = Instant::now();
+            let mut paint = || kit.draw(&view, size, &mut sheet, &[Coat { look: n, tones: crate::look::rainbow(), full: 1.0, role: Role::Stays, pass: (1.0, 0, 0.0), wild: 0.0 }]);
+            // The first one also makes the program.
+            if let Err(e) = paint() {
+                say(format!("{name} FAILED {e:?}"));
+                continue;
+            }
+            let made = t.elapsed().as_secs_f32() * 1000.0;
+            kit.ctx.Begin(&meter.steady);
+            kit.ctx.End(&meter.from);
+            for _ in 0..6 {
+                paint()?;
+            }
+            kit.ctx.End(&meter.till);
+            kit.ctx.End(&meter.steady);
+            let (mut a, mut b, mut d) = (0u64, 0u64, D3D11_QUERY_DATA_TIMESTAMP_DISJOINT::default());
+            let end = Instant::now();
+            // S_FALSE counts as good too, so what comes back tells.
+            while (d.Frequency == 0 || a == 0 || b == 0) && end.elapsed().as_secs() < 3 {
+                let _ = kit.ctx.GetData(&meter.steady, Some(&mut d as *mut _ as _), size_of_val(&d) as u32, 0);
+                let _ = kit.ctx.GetData(&meter.from, Some(&mut a as *mut _ as _), 8, 0);
+                let _ = kit.ctx.GetData(&meter.till, Some(&mut b as *mut _ as _), 8, 0);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let ms = if d.Frequency == 0 { 0.0 } else { b.saturating_sub(a) as f32 / d.Frequency as f32 * 1000.0 / 6.0 };
+            if dev.GetDeviceRemovedReason().is_err() {
+                say(format!("{name} FAILED, the graphics chip gave up: {:?}", dev.GetDeviceRemovedReason()));
+                return Ok(());
+            }
+            all.push((ms, format!("{name} {ms:.1} ({made:.0})")));
+        }
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mean = all.iter().map(|a| a.0).sum::<f32>() / all.len().max(1) as f32;
+        say(format!("{} of {} lights painted, {mean:.2} ms each on average at 1280 x 720", all.len(), STRIP + 1));
+        say(format!("slowest, in ms, and how long to make: {}", all.iter().take(15).map(|a| a.1.as_str()).collect::<Vec<_>>().join(", ")));
+    }
+    Ok(())
+}
+
+/// Every look on the desktop and on the whole screen, drawn into files over a dark ground, for looking at: `where`\name.raw,
+/// 32 bits a dot, BGRA.
+#[cfg(feature = "shots")]
+pub fn pictures(to: &str) -> Result<()> {
+    use crate::ear::Heard;
+    let _queue = crate::host::queue()?;
+    let gfx = Gfx::new()?;
+    let mut kit = Kit::new(&gfx)?;
+    if let Some(k) = Rc::get_mut(&mut kit) {
+        k.meter = None;
+    }
+    let size = (1280u32, 720u32);
+    let accent = std::env::var("TYTO_ACCENT").ok().and_then(|c| Color::parse(&c)).unwrap_or(smooth_shapes::color::rgb(0xe07b2a));
+    unsafe {
+        let make = |usage, bind, read| -> Result<ID3D11Texture2D> {
+            let mut t = None;
+            let d = D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: usage, BindFlags: bind, CPUAccessFlags: read, MiscFlags: 0 };
+            kit.dev.CreateTexture2D(&d, None, Some(&mut t))?;
+            t.ok_or_else(Error::empty)
+        };
+        let (paint, read) = (make(D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0)?, make(D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32)?);
+        let mut view = None;
+        kit.dev.CreateRenderTargetView(&paint, None, Some(&mut view))?;
+        let view = view.ok_or_else(Error::empty)?;
+        // How long the graphics chip needs for one picture of each, in millionths of a second.
+        let clock = |kind| -> Result<ID3D11Query> {
+            let mut q = None;
+            kit.dev.CreateQuery(&D3D11_QUERY_DESC { Query: kind, MiscFlags: 0 }, Some(&mut q))?;
+            q.ok_or_else(Error::empty)
+        };
+        let (steady, from, till) = (clock(D3D11_QUERY_TIMESTAMP_DISJOINT)?, clock(D3D11_QUERY_TIMESTAMP)?, clock(D3D11_QUERY_TIMESTAMP)?);
+        let mut speed = String::new();
+        for (n, (name, at)) in LOOKS.iter().enumerate() {
+            for full in [0.0, 1.0].into_iter().filter(|_| std::env::var("TYTO_ONLY").map_or(true, |o| o.split(",").any(|w| w == *name))) {
+                let mut dj = crate::dj::Dj::new(5);
+                for i in 0..900 {
+                    let t = i as f32 / 75.0;
+                    let on = (t / 0.5).fract();
+                    let loud = |k: usize, of: f32| (0.35 + 0.3 * (t * (1.3 + 0.37 * k as f32) + k as f32 * 1.7).sin() + 0.45 * (1.0 - on) * (1.0 - k as f32 / of)).clamp(0.0, 1.0);
+                    dj.step(&Heard { bands: std::array::from_fn(|k| loud(k, 5.0)), bars: std::array::from_fn(|k| loud(k, 24.0)), beats: (t / 0.5) as u32, kick: 0.8, energy: at[0], warm: at[1], flow: at[2], every: 0.5, phase: on, sure: 0.9, ..Heard::REST }, 1.0 / 75.0, full);
+                }
+                let worn = std::env::var("TYTO_TONES").unwrap_or_default();
+                let some = [0xd8336a, 0x2a70d0, 0xf0b030, 0x30b090, 0x7040c0].map(smooth_shapes::color::rgb);
+                let tones = if n >= HIS { crate::egg::Dress { accent, full, cover: (if worn == "album" { crate::egg::cover(some[0], &some) } else { crate::egg::parts(accent) }, (worn == "album") as u8 as f32), around: (smooth_shapes::color::rgb(0x30a0f0), (worn == "rgb") as u8 as f32) }.tones(n) } else { if full > 0.0 { crate::look::rainbow() } else { crate::look::relatives(accent) }.map(|c| crate::look::dress(c, at[0])) };
+                let mut sheet = dj.sheet((size.0 as f32, size.1 as f32), full, 1.0);
+                kit.ctx.Begin(&steady);
+                for i in 0..80 {
+                    if i == 20 {
+                        kit.ctx.End(&from);
+                    }
+                    kit.draw(&view, size, &mut sheet, &[Coat { look: n, tones, full, role: Role::Stays, pass: (1.0, 0, 0.0), wild: (worn == "rgb" && full > 0.0) as u8 as f32 }])?;
+                }
+                kit.ctx.End(&till);
+                kit.ctx.End(&steady);
+                let (mut a, mut b, mut d) = (0u64, 0u64, D3D11_QUERY_DATA_TIMESTAMP_DISJOINT::default());
+                let get = |q: &ID3D11Query, to: *mut std::ffi::c_void, n: usize| while kit.ctx.GetData(q, Some(to), n as u32, 0).is_ok() && *(to as *const u64) == 0 {
+                    std::thread::yield_now();
+                };
+                get(&steady, &mut d as *mut _ as _, size_of_val(&d));
+                get(&from, &mut a as *mut _ as _, 8);
+                get(&till, &mut b as *mut _ as _, 8);
+                speed += &format!("{name}-{} {:.0}\n", if full > 0.0 { "full" } else { "desk" }, (b - a) as f64 / d.Frequency as f64 * 1e6 / 60.0);
+                kit.ctx.CopyResource(&read, &paint);
+                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                kit.ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+                let mut out = Vec::with_capacity((size.0 * size.1 * 4) as usize);
+                for y in 0..size.1 as usize {
+                    let row = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), size.0 as usize * 4);
+                    let ground = 26.0 + 22.0 * (1.0 - y as f32 / size.1 as f32);
+                    for p in row.as_chunks::<4>().0 {
+                        let k = 1.0 - p[3] as f32 / 255.0;
+                        out.extend([(p[0] as f32 + ground * 1.25 * k).min(255.0) as u8, (p[1] as f32 + ground * k).min(255.0) as u8, (p[2] as f32 + ground * k).min(255.0) as u8, 255]);
+                    }
+                }
+                kit.ctx.Unmap(&read, 0);
+                let _ = std::fs::write(format!("{to}\\{n:02}-{name}-{}.raw", if full > 0.0 { "full" } else { "desk" }), out);
+            }
+        }
+        // Every way from one to the next, a third and two thirds on.
+        for way in 0..crate::dj::WAYS {
+            for (step, come) in [0.35f32, 0.7].into_iter().enumerate() {
+                for full in [0.0, 1.0] {
+                    let mut dj = crate::dj::Dj::new(5);
+                    dj.step(&Heard { bands: [0.6; 5], bars: std::array::from_fn(|k| 0.3 + 0.5 * (k as f32 * 1.3).sin().abs()), energy: 0.6, ..Heard::REST }, 0.2, full);
+                    let mut sheet = dj.sheet((size.0 as f32, size.1 as f32), full, 1.0);
+                    let coat = |name: &str, role| {
+                        let look = LOOKS.iter().position(|l| l.0 == name).unwrap();
+                        let tones = if look >= HIS { crate::egg::parts(accent) } else { crate::look::relatives(accent) };
+                        Coat { look, tones, full, role, pass: (come, way, 0.3), wild: 0.0 }
+                    };
+                    kit.draw(&view, size, &mut sheet, &[coat("rays", Role::Goes), coat("aurora", Role::Comes)])?;
+                    kit.ctx.CopyResource(&read, &paint);
+                    let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                    kit.ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+                    let out: Vec<u8> = (0..size.1 as usize).flat_map(|y| std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), size.0 as usize * 4)).copied().collect();
+                    kit.ctx.Unmap(&read, 0);
+                    let _ = std::fs::write(format!("{to}\\way{way:02}-{step}-{}.raw", if full > 0.0 { "full" } else { "desk" }), out);
+                }
+            }
+        }
+        // The bar, soft and loud, twice as large; and a look half way out of it.
+        for (name, loud, n) in [("strip-0", 0.25, 1), ("strip-1", 0.8, 9), ("strip-2", 0.6, 51), ("strip-3", 0.6, 60), ("strip-4", 0.7, 30), ("strip-5", 0.5, 57), ("open-0", 0.35, 67), ("open-1", 0.7, 67), ("open-2", 0.35, 1), ("open-3", 0.7, 1)] {
+            let mut dj = crate::dj::Dj::new(5);
+            dj.step(&Heard { bands: [loud; 5], bars: std::array::from_fn(|k| loud * (0.5 + 0.5 * (k as f32 * 1.7).sin().abs()) * (1.0 - k as f32 / 40.0)), energy: loud, kick: 0.8, ..Heard::REST }, 0.3, 0.0);
+            let bar = name.starts_with("strip");
+            let part = if bar { (640, 88) } else { size };
+            let mut sheet = dj.sheet((part.0 as f32, part.1 as f32), 0.0, 1.0);
+            if bar {
+                sheet = small(dj.sheet((1920.0, 1080.0), 0.0, 1.0), (640.0, 88.0));
+            } else {
+                sheet[5][1] = 1.0 - loud;
+            }
+            let tones = if n >= HIS { crate::egg::parts(accent) } else { crate::look::relatives(accent).map(|c| crate::look::dress(c, loud)) };
+            kit.ctx.ClearRenderTargetView(&view, &[0.0; 4]);
+            let coat = |look, role| Coat { look, tones, full: 0.0, role, pass: (1.0, 0, 0.0), wild: 0.0 };
+            if bar {
+                kit.draw(&view, part, &mut sheet, &[coat(STRIP, Role::Stays), coat(n, Role::Comes)])?;
+            } else {
+                kit.draw(&view, part, &mut sheet, &[coat(n, Role::Stays)])?;
+            }
+            kit.ctx.CopyResource(&read, &paint);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            kit.ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let mut out = Vec::with_capacity((size.0 * size.1 * 4) as usize);
+            for y in 0..size.1 as usize {
+                // The bar is seen over a dark window and, further down, over a white one.
+                let from = if bar { y % 120 } else { y };
+                let ground = if bar && y / 120 % 2 == 1 { 245.0 } else { 32.0 };
+                let row = std::slice::from_raw_parts((m.pData as *const u8).add(from * m.RowPitch as usize), size.0 as usize * 4);
+                for p in row.as_chunks::<4>().0 {
+                    let k = 1.0 - p[3] as f32 / 255.0;
+                    out.extend([0, 1, 2].map(|i| (p[i] as f32 + ground * k).min(255.0) as u8).into_iter().chain([255]));
+                }
+            }
+            kit.ctx.Unmap(&read, 0);
+            let _ = std::fs::write(format!("{to}\\{name}-full.raw"), out);
+        }
+        let _ = std::fs::write(format!("{to}\\speed.txt"), speed);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn all_programs_are_there() {
+        assert!((0..=STRIP + 1).all(|n| program(n).starts_with(b"DXBC")));
+        let all: usize = (0..=STRIP + 1).map(|n| program(n).len() + 4).sum();
+        assert_eq!(all, PROGRAMS.len(), "as many as there are looks, and the bar");
+    }
+    #[test]
+    fn a_small_chip_gets_smaller_pictures_and_a_strong_one_never_notices() {
+        assert_eq!((ease(0, 2.0, 99.0), ease(0, 6.9, 99.0)), (0, 0));
+        assert_eq!((ease(0, 9.0, 1.0), ease(0, 9.0, 3.0), ease(3, 30.0, 99.0)), (0, 1, 3));
+        // It does not swing to and fro: what is too much at one step does not come back from the next.
+        for step in 0..EASE.len() - 1 {
+            let there = HEAVY * 1.01 * (EASE[step + 1].0 / EASE[step].0).powi(2);
+            assert_eq!(ease(step + 1, there, 99.0), step + 1, "{step}");
+        }
+        assert_eq!(ease(2, 1.0, 9.0), 1);
+    }
+    #[test]
+    fn every_screen_gets_a_pace_that_fits() {
+        for (hz, n) in [(60, 1), (75, 1), (120, 2), (144, 2), (165, 2), (240, 3), (300, 4), (360, 4)] {
+            assert_eq!(every(hz), n, "{hz}");
+        }
+    }
+}

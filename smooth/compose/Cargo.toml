@@ -1,0 +1,12 @@
+[package]
+name = "smooth-compose"
+version = "0.6.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+smooth-shapes.workspace = true
+smooth-motion.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+windows-numerics.workspace = true
