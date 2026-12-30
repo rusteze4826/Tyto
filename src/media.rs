@@ -601,17 +601,21 @@ fn output(e: &IMMDeviceEnumerator) -> Result<IMMDevice> {
     }
 }
 /// So much later than here the sound is heard in wireless headphones, less the time that listening and drawing take. Windows
-/// does not know it: for these it says zero. `Late` in the settings, in milliseconds, replaces it.
+/// does not know it: for these it says zero. A setting replaces it.
 const WIRELESS: u64 = 160;
 const ASK: Duration = Duration::from_secs(5);
 fn late(e: &IMMDeviceEnumerator) -> Duration {
     // Which way it is connected: BTHENUM and BTHLEENUM are wireless.
     const WAY: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 24 };
+    let own = crate::wish::LATE.of(&crate::state::read());
+    if own != crate::wish::EVER {
+        return Duration::from_millis(own as u64);
+    }
     let way = || unsafe { Ok::<_, Error>(e.GetDefaultAudioEndpoint(eRender, eMultimedia)?.OpenPropertyStore(STGM_READ)?.GetValue(&WAY)?.to_string()) };
     if !way().is_ok_and(|w| w.to_uppercase().starts_with("BTH")) {
         return Duration::ZERO;
     }
-    Duration::from_millis(crate::state::read()["Late"].as_u64().unwrap_or(WIRELESS).min(500))
+    Duration::from_millis(WIRELESS)
 }
 /// All channels as one. Headphones that pretend to have eight get music on two of them; the silent ones do not count.
 fn together(frame: &[f32]) -> f32 {

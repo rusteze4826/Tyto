@@ -25,6 +25,8 @@ pub enum Ask {
     /// Name, path, size in pixels.
     Picture(String, String, i32),
     Open(String),
+    /// Shows a file in its folder.
+    Show(String),
     /// Nothing more for now.
     Home,
 }
@@ -285,6 +287,10 @@ pub fn start(asks: Receiver<Ask>, news: Sender<News>, window: HWND, call: u32) {
                     o.s(&path);
                     b'O'
                 }
+                Ask::Show(path) => {
+                    o.s(&path);
+                    b'F'
+                }
             };
             // One that has crashed is replaced.
             for _ in 0..2 {
@@ -292,7 +298,7 @@ pub fn start(asks: Receiver<Ask>, news: Sender<News>, window: HWND, call: u32) {
                     scout = Scout::start(&post, &known);
                 }
                 let Some(s) = &mut scout else { break };
-                if what == b'O' {
+                if matches!(what, b'O' | b'F') {
                     // Whoever was clicked may put a window in front, and passes that on.
                     unsafe {
                         let _ = AllowSetForegroundWindow(s.child.id());
@@ -318,6 +324,17 @@ fn open(path: String) {
         CoUninitialize();
     });
 }
+fn show(path: String) {
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let id = ILCreateFromPathW(&HSTRING::from(&path));
+        if !id.is_null() {
+            let _ = SHOpenFolderAndSelectItems(id, None, 0);
+            ILFree(Some(id));
+        }
+        CoUninitialize();
+    });
+}
 pub fn run() {
     let (to, asks) = channel();
     std::thread::spawn(move || {
@@ -332,6 +349,12 @@ pub fn run() {
                     // Does not wait for pictures.
                     if let Some(p) = i.s() {
                         open(p.into());
+                    }
+                    None
+                }
+                b'F' => {
+                    if let Some(p) = i.s() {
+                        show(p.into());
                     }
                     None
                 }

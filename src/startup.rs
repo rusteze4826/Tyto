@@ -48,7 +48,7 @@ fn program(command: &str) -> Option<String> {
     let c = command.trim();
     let p = match c.strip_prefix('"') {
         Some(r) => r.split('"').next()?.to_string(),
-        None => c[..c.to_lowercase().find(".exe")? + 4].to_string(),
+        None => c[..c.to_ascii_lowercase().find(".exe")? + 4].to_string(),
     };
     Path::new(&p).is_file().then_some(p)
 }
@@ -140,8 +140,7 @@ pub fn undo() -> bool {
 }
 
 // ---- Sooner than the list ----
-/// Tyto starts Smooth too, whose own entry is switched off meanwhile: started twice, it would open its settings.
-pub const FIRST: &str = "SmoothFirst";
+pub use crate::boot::FIRST;
 fn smooth() -> Option<(String, bool)> {
     let exe = Key::open(HKEY_CURRENT_USER, RUN).and_then(|k| k.text("Smooth")).and_then(|c| program(&c))?;
     Some((exe, Key::open(HKEY_CURRENT_USER, &format!("{APPROVED}Run")).and_then(|k| k.bytes("Smooth")).is_none_or(|b| b.first().is_none_or(|x| x % 2 == 0))))
@@ -160,6 +159,10 @@ pub fn smooth_first(on: bool) -> bool {
     let ok = switch(&own, !on);
     if ok || !on {
         state::set(FIRST, on);
+    }
+    if ok && !on {
+        // Nothing else needs it.
+        boot::task(false);
     }
     ok
 }

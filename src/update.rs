@@ -3,7 +3,7 @@
 //! Once a day a process of its own asks for a small signed note about the newest release. Only when that names a newer
 //! version is the program itself fetched, and only when it is, bit for bit, what the note was signed for does it take the
 //! place of this one. A new version that does not start makes room for the old one again. Nothing is sent but the question.
-use crate::{app, boot, host, sys, tray};
+use crate::{app, host, sys, tray};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -137,6 +137,10 @@ fn hash(data: &[u8]) -> Option<[u8; 32]> {
     let mut out = [0u8; 32];
     unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out) }.is_ok().then_some(out)
 }
+/// The same, as people write it.
+pub fn sum(data: &[u8]) -> Option<String> {
+    Some(hash(data)?.iter().map(|b| format!("{b:02x}")).collect())
+}
 fn signed(text: &[u8], signature: &[u8], key: &str) -> bool {
     let (Some(h), Some(key)) = (hash(text), sys::unb64(key.trim())) else { return false };
     unsafe {
@@ -235,8 +239,6 @@ fn newest() -> std::result::Result<Option<String>, String> {
         return Err("the file is not the one that was signed, so it was left alone.".into());
     }
     swap(&exe, &r.version)?;
-    // The entry has to lead to the same place, and does; this only repairs one that was lost.
-    boot::keep_early();
     Ok(Some(r.version))
 }
 /// Looks, and updates if there is something newer. Returns what to tell somebody who asked for it.

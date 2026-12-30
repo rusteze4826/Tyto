@@ -57,6 +57,8 @@ float2 silk(At q)
     p += .13 * sin(p.yx * 5.1 + t * 1.7);
     float f = p.x * 1.9 + p.y * 1.3;
     float i = 1.15 * pow(1 - abs(sin(f * 2.1 + t)), 3.2) + .42 * sq(.5 + .5 * sin(f * 1.15 - t * .7));
+    // Close by it has threads, and a second cloth hangs behind it.
+    [branch] if (q.full > .01) { float g = q.p.x * 1.1 - q.p.y * 1.7 + .5 * sin(q.p.y * 1.4 + t * .9) + .22 * sin(q.p.x * 3.3 - t); i += q.full * (.42 * pow(1 - abs(sin(g * 1.8 - t * .8)), 5) * (.5 + band(2)) + .16 * pow(1 - abs(sin(f * 8.4 + t * 2)), 4) * (.4 + band(3)) + .30 * hit.x * pow(1 - abs(sin(f * 2.1 + t)), 9)); }
     return float2(i * q.mask * (.75 + .6 * low.x), f * .13);
 }
 float2 aurora(At q)
@@ -135,6 +137,8 @@ float2 tide(At q)
         float s = .85 * exp(-abs(v) * 85) + (v > 0 ? .30 * exp(-v * 13) : .22 * exp(v * 26));
         i += s; h += s * k * .14;
     }
+    // Light plays on the ground, and the crests glitter.
+    [branch] if (q.full > .01) { float2 p = q.p * 3.4; p += .5 * sin(p.yx * 1.4 + q.t * float2(.5, .4)); float c = pow(1 - abs(sin(p.x + sin(p.y * 1.3 + q.t * .6))), 5) + pow(1 - abs(sin(p.y * 1.7 - p.x * .6 + q.t * .5)), 5), s = q.full * smoothstep(.62, .0, b) * (.30 * c * (.4 + low.y) + .16); i += s; h += s * .55; }
     return float2(i * .8, h / max(i, .001));
 }
 // ---- in between ----
@@ -148,6 +152,16 @@ float2 smoke(At q)
 float2 ribbons(At q)
 {
     float th = q.a * TAU, i = 0, h = 0;
+    // On the whole screen they are banners that blow across it.
+    [branch] if (q.full > .5)
+    {
+        float x = q.p.x; [unroll] for (int j = 0; j < 7; j++)
+        {
+            float b = band(j % 5), go_ = q.t * (.50 + .11 * j) * (j & 1 ? 1 : -1), y = (j - 3) * .17 + (.11 + .20 * b) * sin(x * (1.25 + .22 * j) + go_ + j * 1.3) + (.05 + .10 * b) * sin(x * (3.1 + .4 * j) - go_ * 1.7 + j * 2) + .05 * hit.x * sin(x * 9 + j), w = (.055 + .10 * b) * (1.15 + .85 * sin(x * 1.7 - go_ * .8 + j)), d = q.p.y - y;
+            float u = saturate(d / w), s = step(0, d) * step(d, w) * (.20 + .55 * sq(1 - u) + .35 * pow(u, 7)) + 1.1 * pow(.0065 / (abs(d) + .0065), 1.3) + .30 * exp(-abs(d) * 16) * (.4 + b); s *= .60 + .75 * b; i += s; h += s * (j * .125 + .10 * u);
+        }
+        return float2(i, h / max(i, .001));
+    }
     [unroll] for (int k = 0; k < 6; k++)
     {
         float b = band(k % 5), amp = (.012 + .075 * b) * (1 + .7 * q.full);
@@ -173,6 +187,13 @@ float2 ripples(At q)
 }
 float2 pillars(At q)
 {
+    // On the whole screen they stand on a floor of glass, and what is loud throws light upwards.
+    [branch] if (q.full > .5)
+    {
+        float2 p = q.p; float floor_ = .46, back = 1; if (p.y > floor_) { back = .42 * exp(-(p.y - floor_) * 2.4); p.y = 2 * floor_ - p.y; p.x += .014 * sin(q.p.y * 60 + q.t * 3) * (q.p.y - floor_) * 4; }
+        float u = saturate(1 - abs(p.x) / (view.z * .94)) * 24, l = level((uint)u), high_ = .035 + 1.18 * l * (1 + .10 * hit.x), y = floor_ - p.y, side_ = abs(frac(u) - .5), here = step(abs(p.x), view.z * .94), bar_ = smoothstep(.40, .33, side_), v = y / max(high_, .01), cut = smoothstep(.10, .17, frac(y * 26)); float g = here * bar_ * step(y, high_) * (.34 + .85 * sq(saturate(v))) * lerp(1, cut, .75) * (.75 + .5 * smoothstep(.33, .0, side_));
+        g += here * (1.5 * exp(-abs(y - high_ - .02) * 75) * bar_ + .34 * exp(-max(y - high_, 0) * 3.6) * l * smoothstep(.75, .1, side_) + .22 * l * exp(-max(side_ - .4, 0) * 12)); return float2(g * back * 1.1 + .35 * exp(-abs(q.p.y - floor_) * 60), u * .026 + v * .20);
+    }
     float x = (1 - abs(q.p.x) / view.z) * 24; int k = (int)x; float up = 1 - q.p.y;
     float tall = .02 + level(k) * lerp(.40, .85, q.full), side = abs(frac(x) - .5);
     float on = smoothstep(.37, .29, side), in_ = smoothstep(.012, -.006, up - tall);
@@ -209,6 +230,12 @@ float2 beams(At q)
         float s = (exp(-a * a) + .55 * exp(-a * a * 14)) * exp(-l * .72) * (.55 + .7 * noise(q.p * 3.2 + float2(q.t * .3, -q.t * .5)));
         s *= .45 + .75 * hit.x + .45 * band(k); i += s; h += s * k * .2;
     }
+    // And on the whole screen a second row from above, which meets them, with their spots on the floor.
+    [branch] if (q.full > .01) [unroll] for (int j = 0; j < 6; j++)
+    {
+        float x0 = (j - 2.5) * .62, to = .42 * sin(q.t * (.41 + .06 * j) + j * 1.7) * (1 + .4 * hit.x); float2 v = q.p - float2(x0, -1.10); float l = length(v), a = (atan2(v.x, v.y) - to) / (.030 + .040 * band((uint)j % 5)), s = (exp(-a * a) + .7 * exp(-a * a * 18)) * exp(-l * .50) * (.45 + .8 * noise(q.p * 3.4 + float2(-q.t * .4, q.t * .3 + j)));
+        float2 spot = float2(q.p.x - x0 - tan(to) * 1.95, (q.p.y - .86) * 4.2); s += .75 * exp(-dot(spot, spot) * 9); s *= (.30 + .70 * hit.x + .60 * band((uint)j % 5)) * q.full; i += s; h += s * (j * .16 + .3);
+    }
     return float2(i * lerp(lerp(q.mask, 1, .30), 1, q.full) * 1.45, h / max(i, .001));
 }
 float2 embers(At q)
@@ -227,6 +254,18 @@ float2 volt(At q)
 {
     // A new path eight times a second, but one passes into the next: it crackles and does not flash.
     float clock = time.y * 8, k_ = smoothstep(.35, 1, frac(clock)), i = 0;
+    // On the whole screen it strikes right through the middle, from cloud to cloud.
+    [branch] if (q.full > .5)
+    {
+        float h = 0; [unroll] for (int b = 0; b < 5; b++)
+        {
+            bool flat_ = b > 2; float2 p = flat_ ? q.p.yx : q.p; float s0 = ((floor(clock * .5 + b * .37)) % 997) * 3.17 + b * 11, s1 = s0 + 3.17, f = smoothstep(.45, 1, frac(clock * .5 + b * .37)), y = p.y, far = flat_ ? view.z : 1; float2 w = 0;
+            w.x = (noise(float2(y * 2.1, s0)) - .5) * .85 + (noise(float2(y * 6.3, s0 + 5)) - .5) * .34 + (noise(float2(y * 19, s0 + 9)) - .5) * .12; w.y = (noise(float2(y * 2.1, s1)) - .5) * .85 + (noise(float2(y * 6.3, s1 + 5)) - .5) * .34 + (noise(float2(y * 19, s1 + 9)) - .5) * .12;
+            float x0 = flat_ ? (b - 3.5) * 1.1 : (b - 1) * 1.05 + .2 * sin(q.t * .3 + b), d = abs(p.x - x0 - lerp(w.x, w.y, f) * (.7 + .7 * hit.x)), on = (.30 + 1.0 * band(b) + .9 * hit.x * step(.4, hash(float2(floor(hit.w), b)))) * (.55 + .45 * abs(y) / far), t_ = .0052 * (.6 + on);
+            float s = (1.25 * pow(t_ / (d + t_), 1.35) + .22 * exp(-d * 9)) * on; i += s; h += s * (.13 * b + .2 * d);
+        }
+        return float2(i, h / max(i, .001));
+    }
     [unroll] for (int k = 0; k < 3; k++)
     {
         float now[2];
@@ -262,6 +301,16 @@ float2 lanterns(At q)
 float2 orbit(At q)
 {
     float i = 0, h = 0;
+    // On the whole screen: worlds around a sun, seen from the side, and each draws its own light behind it.
+    [branch] if (q.full > .5)
+    {
+        float2 p = turn(q.p, -.22 + .05 * sin(q.t * .1)); p.y /= .36; float r = length(p), a = atan2(p.y, p.x) / TAU, sun = length(q.p) / (.17 + .035 * low.x + .03 * hit.x); [unroll] for (int j = 0; j < 7; j++)
+        {
+            float R = .42 + .24 * j, dir = j & 1 ? 1 : -1, on = band((uint)j % 5), behind = frac(a * dir - q.t * (.085 - .0085 * j) + j * .37), d = abs(r - R) * lerp(.36, 1, saturate(abs(p.x) / max(r, .01))), w = .0035 + .0075 * exp(-behind * 7) * (.7 + on), tail = exp(-behind * (4.2 - 2 * on)); float s = .20 * exp(-d * 150) + tail * (.50 + 1.1 * on) * pow(w / (d + w), 1.35);
+            float at_ = (q.t * (.085 - .0085 * j) - j * .37) * dir * TAU; float2 c = R * float2(cos(at_), sin(at_)); float2 v = (p - c) * float2(1, .36); float size = .022 + .010 * (j % 3) + .020 * on, l = length(v) / size; s += 1.5 * smoothstep(1.1, .85, l) + .55 * exp(-l * .55) * (.5 + on); i += s; h += s * (j * .13 + .05);
+        }
+        float g = 1.5 * smoothstep(1.06, .94, sun) + .9 * exp(-max(sun - 1, 0) * 1.1) * (.6 + .6 * low.x + .5 * hit.x); i += g; h += g * .72; return float2(i, h / max(i, .001));
+    }
     [unroll] for (int k = 0; k < 5; k++)
     {
         float at = (.045 + .050 * k) * (1 + 1.7 * q.full) + .010 * sin(q.a * TAU * 2 + q.t * .3 + k), d = abs(q.d - at), go = k % 2 ? 1 : -1;
@@ -284,18 +333,22 @@ float2 skyline(At q)
         float s = in_ * (on * smoothstep(.34, .24, w.x) * smoothstep(.36, .24, w.y) * (k ? .55 : 1.05) + .05) + .8 * exp(-abs(up - tall) * 130) * step(side, .46) * (k ? .4 : .8);
         s *= k ? 1 - .85 * saturate(i * 3) : 1; i += s; h += s * (r.w * .5 + .1 * k);
     }
+    // The moon over it, and lamps that search the sky.
+    [branch] if (q.full > .01) { float m = length(q.p - float2(.62, -.42)), R = .20 + .012 * low.x; i += q.full * (1 - saturate(i * 4)) * (.80 * smoothstep(R + .006, R - .006, m) * (.70 + .5 * noise(q.p * 7 + 3)) + .40 * exp(-max(m - R, 0) * 4.5) * (.6 + .5 * low.x)); [unroll] for (int j = 0; j < 3; j++) { float2 v = q.p - float2((j - 1) * 1.15, 1.0); float a = (atan2(v.x, -v.y) - .5 * sin(q.t * (.23 + .05 * j) + j * 2)) / (.030 + .03 * band(j)); float s = exp(-a * a) * exp(-length(v) * .8) * (.30 + .8 * hit.x) * q.full * (1 - saturate(i * 2)); i += s; h += s * (.3 + .2 * j); } }
     return float2(i + .16 * exp(-up * 7), h / max(i, .001));
 }
 // The road that never ends.
 float2 grid(At q)
 {
-    float y0 = lerp(.58, .06, q.full), v = q.p.y - y0, i = 0; float z = .30 / max(abs(v), .012);
+    float y0 = lerp(.58, .10, q.full), v = q.p.y - y0, i = 0; float z = .30 / max(abs(v), .012);
     float gx = q.p.x * z * 1.5, gz = z * 2.2 + q.t * .9, wx = .010 + .012 * z, wz = .012 + .030 * z, ground = step(0, v);
     float a = (.5 - abs(frac(gx) - .5)), b = (.5 - abs(frac(gz) - .5));
     i = ground * (exp(-a / wx * .8) + exp(-b / wz * .9) * (.6 + 1.1 * hit.x)) * saturate(1.5 - z * .11) * (.5 + .5 * low.x);
     i += exp(-abs(v) * 34) * (.6 + .5 * low.x);
     // A low sun in stripes.
-    float r = length(float2(q.p.x, (q.p.y - y0) * 1.0)), R = .44 * (1 + .05 * low.x); i += q.full * (1 - ground) * smoothstep(R + .008, R - .008, r) * smoothstep(-.10, .12, frac(v * 15) - .75 - v * 1.5) * .75;
+    float r = length(float2(q.p.x, (q.p.y - y0) * 1.0)), R = .44 * (1 + .05 * low.x); i += q.full * (1 - ground) * smoothstep(R + .008, R - .008, r) * smoothstep(-.10, .12, frac(v * 15) - .75 - v * 1.5) * 1.05;
+    // Its light in the air, mountains at the edge of the world that move with the song, and what flies over the road.
+    [branch] if (q.full > .01) { float x = abs(q.p.x), l = level((uint)min(x / view.z * 23, 23)), m = (noise(float2(q.p.x * 2.6 + 9, 2)) * .34 + noise(float2(q.p.x * 8.5, 7)) * .10) * smoothstep(.40, 1.3, x) * (.75 + .7 * l), e = -v - m; i += q.full * (1 - ground) * (.50 * exp(-max(r - R, 0) * 3.2) * (.6 + .6 * low.x) + .85 * exp(-abs(e) * 90) * step(.42, x) + .10 * step(e, 0) * step(.42, x)); i += q.full * ground * .55 * exp(-abs(q.p.x) * 3.2) * exp(-v * 2.2) * (.4 + low.x + .5 * hit.x); }
     return float2(i * lerp(smoothstep(1.78, .9, abs(q.p.x)) * .35 + .65, 1, q.full), .10 + z * .035 + (1 - ground) * v * .5);
 }
 // ---- in between and fierce ----
@@ -309,6 +362,8 @@ float2 ring_(At q)
         float r = length(q.p), th = abs(atan2(q.p.x, q.p.y)) / 3.14159 * 24, R = .60 + .035 * low.x + .03 * hit.x; l = level((uint)th); on = smoothstep(.40, .28, abs(frac(th * 2) - .5));
         float d = r - R; s += q.full * (step(0, d) * on * (smoothstep(.008, -.004, d - .02 - .36 * l) * (.35 + 1.8 * d) + .9 * exp(-abs(d - .02 - .36 * l) * 60)) + 1.1 * exp(-abs(d + .018) * 110) + .35 * exp(-abs(d) * 9));
         s += q.full * .45 * step(d, -.03) * on * smoothstep(.008, -.004, -d - .04 - .10 * l); h = lerp(h, th / 24, q.full);
+        // Rays between the bars, a second ring that listens to the bass, and every beat leaves the ring as a wave.
+        float a_ = atan2(q.p.y, q.p.x); s += q.full * (.26 * exp(-max(d, 0) * 2.1) * step(0, d) * l * (.4 + .6 * on) + .75 * exp(-abs(r - .30 - .05 * low.x - .035 * band(1) * sin(a_ * 5 + q.t) - .02 * band(3) * sin(a_ * 13 - q.t * 2)) * 85) * (.4 + .9 * low.x) + .30 * exp(-r * 5.5) * (.3 + low.x + .7 * hit.x)); [unroll] for (int j = 0; j < 4; j++) s += q.full * ring[j].w * .55 * exp(-abs(r - R - ring[j].z * .85) * 24) * saturate(1 - ring[j].z * .8);
     }
     return float2(s * 1.15, h * .8);
 }
@@ -326,6 +381,7 @@ float2 tunnel(At q)
     float2 p = q.p + lerp(0, .10, q.full) * float2(sin(q.t * .4), cos(q.t * .31)); float r = pow(pow(abs(p.x / lerp(view.z, 1.25, q.full)), 5) + pow(abs(p.y), 5), .2) + .02, z = .55 / r + q.t * .55, a = atan2(p.y, p.x) / TAU + .06 * sin(z * .7);
     float n = floor(z * 2.2), w = .5 - abs(frac(z * 2.2) - .5), u = .5 - abs(frac(a * 16) - .5), far = saturate(r * 1.25);
     float s = exp(-w * 13 * far) * (.55 + 1.1 * hit.x) + exp(-u * 15 * sqrt(far)) * .55 + step(.72, hash(float2(floor(a * 16 + 32) % 16, n))) * level((uint)(abs(n) * 7) % 24) * .55;
+    [branch] if (q.full > .01) { float g = exp(-sq((frac(z * .12 + q.t * .22) - .5) * 9)); s += q.full * (.65 * g * (.4 + hit.x) + .55 * step(.62, hash(float2(floor(a * 16 + 32) % 16 + 40, n))) * sq(level((uint)(abs(n) * 5 + 3) % 24)) * smoothstep(.0, .2, min(w, u))); return float2(s * lerp(far * far, far, q.full) * q.mask * 1.35 + .9 * exp(-length(p) * 5) * (.4 + low.x + hit.x) * q.full, n * .07 + .1 * r); }
     return float2(s * far * far * q.mask * 1.1, n * .07 + .1 * r);
 }
 // Everything out of step.
@@ -355,6 +411,7 @@ static const float3 INK = float3(.027, .026, .038);
 float px() { return 2 / view.y * max(high.z, 1); }
 float in_(float d) { return saturate(.5 - d / px()); }
 void lay(inout float4 c, float3 col, float a) { a = saturate(a); c = float4(c.rgb * (1 - a) + col * a, c.a * (1 - a) + a); }
+void glow(inout float4 c, float3 col, float a) { c.rgb += col * a; c.a = saturate(c.a + a * .55); }
 // A shape with its outline.
 void put(inout float4 c, float3 col, float d, float line_) { lay(c, INK, in_(d - line_)); lay(c, col, in_(d)); }
 float2 boil(float2 p, float much) { float b = floor(time.y * 8) % 61; return p + much * .27 * (sin(p.yx * float2(9, 11) + b * float2(2.4, 3.7)) + sin(p.yx * float2(23, 19) + p * 7 + b * float2(5.3, 1.9))); }
@@ -364,9 +421,20 @@ float oval(float2 p, float2 r) { return (length(p / r) - 1) * min(r.x, r.y); }
 float2 jag(float x, float seed) { float i = floor(x), odd = i - 2 * floor(i * .5); float a = hash(float2(i, seed)) * .45 + .55 * odd, b = hash(float2(i + 1, seed)) * .45 + .55 * (1 - odd); return float2(lerp(a, b, x - i), b - a); }
 
 // Dandelions, and the wind that takes them.
+// What a drawing has behind it on the whole screen: light that folds over itself, and a ring from the middle for each beat.
+float3 behind_(At q, float3 dark, float3 mid, float3 light_, float2 from)
+{
+    float2 p = q.p; float n1 = noise(p * 1.2 + float2(q.t * .08, -q.t * .05)), n2 = noise(p * 2.6 + n1 * 2.8 - q.t * .07), f = n1 * .55 + n2 * .45, r = length(p - from); float3 col = lerp(lerp(light_, mid, saturate(r * .95 - .10 - .35 * low.x)), dark, saturate(r * .85 - .55)); col = lerp(col, lerp(mid, light_, n2), smoothstep(.50, .80, f) * .45);
+    [unroll] for (int k = 0; k < 4; k++) col += light_ * ring[k].w * .20 * exp(-abs(r - ring[k].z * 1.25) * 11) * saturate(1.1 - ring[k].z * .7); return col;
+}
+// Streaks that fly in towards a point, or away from it.
+float streaks(float2 p, float turn_, float speed, float many)
+{
+    float r = length(p) + .001, a = (atan2(p.y, p.x) + turn_ * log(r)) / TAU, s = 0; [unroll] for (int k = 0; k < 2; k++) { float n = many * (1 + k * .62), i = floor(frac(a + 1) * n), h = hash(float2(i, k + 41)), u = abs(frac(frac(a + 1) * n) - .5), run = frac(log(r) * .55 + speed * (.6 + .8 * h) + h * 7); s += step(.42, hash(float2(i, k + 77))) * smoothstep(.34, .10, u) * smoothstep(0, .08, run) * smoothstep(.55, .08, run) * (.45 + .9 * level((uint)(h * 24))); } return s * smoothstep(.02, .35, r);
+}
 float4 clocks(At q)
 {
-    float4 c = 0;
+    float4 c = 0; [branch] if (q.full > .01) { float2 s = q.p - float2(0, .52); float sun = length(s), R = .50 + .03 * low.x; float3 col = lerp(lerp(GROUND, SECOND, .75), lerp(MAIN, PALE, .30), smoothstep(-1.0, .95, q.p.y)); col = lerp(col, lerp(SPARK, PALE, .55), .88 * in_(sun - R) + .45 * exp(-max(sun - R, 0) * 2.6) * (.6 + .6 * low.x)); [unroll] for (int h = 0; h < 3; h++) { float top = .60 + .13 * h - .10 * sin(q.p.x * (1.1 + .5 * h) + h * 2.2) - .02 * sin(q.p.x * 7 + h) - .012 * abs(sin(q.p.x * 41 + h * 3 + q.t * .8)) * h; col = lerp(col, lerp(lerp(MAIN, SECOND, .45 + .25 * h), GROUND, .20 + .28 * h), in_(top - q.p.y)); } lay(c, col, q.full); }
     [loop] for (int k = 0; k < 6; k++)
     {
         float side = k % 2 ? 1 : -1, n = k / 2, tall = (.92 - .23 * n + .07 * (k % 2)) * lerp(.62, 1.15, q.full), wide = tall * .21;
@@ -500,7 +568,8 @@ float4 peaks(At q)
 float4 web(At q)
 {
     float4 c = 0; lay(c, GROUND, q.full * .78); float2 half_ = float2(view.z, 1); float shake = .012 * hit.x * sin(time.y * 34);
-    lay(c, SECOND, q.full * .8 * smoothstep(.2, 1.9, length(q.p)));
+    // A whole web hangs behind them, and trembles with what is loud.
+    [branch] if (q.full > .01) { lay(c, behind_(q, GROUND, SECOND, lerp(MAIN, PALE, .35), 0), q.full); float2 u = q.p + .02 * float2(sin(q.t * .7), cos(q.t * .5)); float l = length(u) + .001, A = (atan2(u.y, u.x) / TAU + 1) * 16, f = frac(A), way = l * (1 + .10 * (1 - sq(f * 2 - 1))) * 7 - .25 * low.x, n = floor(way), w = .0022 + .0060 * level((uint)min(n * 2, 23)); lay(c, PALE, q.full * .80 * max(in_(min(f, 1 - f) / 16 * TAU * l - .0016), step(.4, way) * in_(abs(frac(way) - .5) / 7 - w)) * exp(-l * .30)); }
     float2 v = half_ - abs(q.p) + shake; float r = length(v), a = atan2(v.y, v.x) / (TAU * .25), long = lerp(.52, .84, q.full) * (1 + .07 * low.x) + .07 * hash(sign(q.p));
     [branch] if (r < long * 1.15)
     {
@@ -600,7 +669,7 @@ float4 fire(At q)
 // Everything rushes to the middle, and every hit cuts the picture in two.
 float4 slash_(At q)
 {
-    float4 c = 0; float2 p = q.p; lay(c, GROUND, q.full * .95); float fr = floor(time.y * 12) % 101, r = length(p), a = atan2(p.y, p.x) / TAU + .5;
+    float4 c = 0; float2 p = q.p; lay(c, GROUND, q.full * .95); [branch] if (q.full > .01) { lay(c, behind_(q, GROUND, SECOND, lerp(MAIN, SPARK, .35), 0), q.full); lay(c, MAIN, q.full * .75 * saturate(streaks(p, 0, -q.t * .8, 54))); glow(c, PALE, q.full * exp(-length(p) * 3.6) * (.30 + .6 * low.x + .9 * hit.x)); } float fr = floor(time.y * 12) % 101, r = length(p), a = atan2(p.y, p.x) / TAU + .5;
     [unroll] for (int k = 0; k < 2; k++)
     {
         float n = 70 + 50 * k, x = a * n, i = floor(x); float4 h = hash4(float2(i, fr + k * 50)); float side = (.5 - abs(frac(x) - .5)) / n * TAU * r;
@@ -714,7 +783,7 @@ float4 clouds(At q)
 float4 swamp(At q)
 {
     float4 c = 0; float2 p = boil(q.p, .006); float b = 1 - p.y, much = lerp(.46, 1, q.full);
-    lay(c, GROUND, q.full * .9); float2 moon = p - float2(.46 * view.z, lerp(-.95, -.48, q.full)); float R = .24 * lerp(.8, 1, q.full); lay(c, PALE, in_(length(moon) - R) + .28 * exp(-length(moon) * 4) * (.6 + .6 * low.x)); lay(c, lerp(PALE, SECOND, .4), in_(max(length(moon) - R + .01, .92 * R - length(moon - R * float2(.30, -.18)))) * .7);
+    lay(c, GROUND, q.full * .9); [branch] if (q.full > .01) { float2 from = float2(.46 * view.z, -.48); lay(c, behind_(q, GROUND, SECOND, lerp(MAIN, PALE, .3), from), q.full); float2 u = q.p - from; glow(c, PALE, q.full * .30 * sq(noise(normalize(u + 1e-4) * 6 + q.t * .07)) * exp(-length(u) * .9) * (.6 + low.x)); float2 g = q.p * 6 + float2(q.t * .1, sin(q.t * .3 + q.p.x)); float4 h = hash4(floor(g)); float d = length(frac(g) - .5 - (h.xy - .5) * .6); glow(c, SPARK, q.full * step(.60, h.z) * (exp(-d * d * 420) * 1.6 + .30 * exp(-d * 9)) * sq(sin(time.y * (.6 + h.w) + h.x * 20)) * saturate(q.p.y * 1.5 + .7)); } float2 moon = p - float2(.46 * view.z, lerp(-.95, -.48, q.full)); float R = .24 * lerp(.8, 1, q.full); lay(c, PALE, in_(length(moon) - R) + .28 * exp(-length(moon) * 4) * (.6 + .6 * low.x)); lay(c, lerp(PALE, SECOND, .4), in_(max(length(moon) - R + .01, .92 * R - length(moon - R * float2(.30, -.18)))) * .7);
     [unroll] for (int j = 0; j < 2; j++)
     {
         float x = p.x * (4.2 + 1.7 * j) + j * 3.7, n = floor(x); float4 r = hash4(float2(n, j + 90)); float tall = (.34 + .52 * r.x) * much, bend = .10 * sin(q.t * .6 + n) * b * b / (4.2 + 1.7 * j) * 6, dx = (abs(frac(x) - .5 - (r.y - .5) * .5 - bend)) / (4.2 + 1.7 * j);
@@ -738,6 +807,12 @@ float4 vinyl(At q)
 {
     float4 c = 0; float2 p = boil(q.p, .003); lay(c, GROUND, q.full * .96);
     float worn = noise(q.p * 3.1 + 9), speck = noise(q.p * 38); lay(c, INK, q.full * smoothstep(.98, 1.05, speck + .24 * worn + .16 * (1 - saturate(q.d * 2.4))) * .8);
+    // Behind it the light turns the other way, and what it plays stands around it.
+    [branch] if (q.full > .5)
+    {
+        float l = length(p), A = atan2(p.y, p.x) / TAU + .5, f = abs(frac(A * 14 - q.t * .10) - .5); lay(c, behind_(q, GROUND, SECOND, MAIN, 0), 1); lay(c, lerp(MAIN, SPARK, .35), .42 * smoothstep(.22, .28, f) * saturate(1.5 - l * .6)); lay(c, INK, .55 * smoothstep(1.02, 1.09, speck + .20 * worn));
+        float n = 72, i = floor(A * n), v_ = level((uint)abs(fmod(i, 48) < 24 ? fmod(i, 48) : 47 - fmod(i, 48))), g = abs(frac(A * n) - .5) / n * TAU * l, high_ = .965 + .60 * v_ + .05 * hit.x; lay(c, lerp(SPARK, PALE, saturate((l - .95) * 2)), in_(max(g - .021, max(.965 - l, l - high_)))); glow(c, SPARK, .35 * v_ * exp(-abs(l - high_) * 9));
+    }
     float side = p.x < 0 ? -1 : 1; float2 at = q.full > .5 ? float2(0, 0) : float2(side * (view.z - .10), .94); float R = (q.full > .5 ? .90 : .46) * (1 + .025 * hit.x), r = length(p - at) / R, a = atan2(p.y - at.y, p.x - at.x) + q.t * .55 * side;
     [branch] if (r < 1.12)
     {
@@ -754,6 +829,12 @@ float4 vinyl(At q)
 float4 crowd(At q)
 {
     float4 c = 0; float2 p = boil(q.p, .004); float b = 1 - p.y, much = lerp(.55, 1.1, q.full); lay(c, GROUND, q.full * .92);
+    // The stage: a wall of light that plays, and beams over the heads.
+    [branch] if (q.full > .5)
+    {
+        lay(c, behind_(q, GROUND, SECOND, MAIN, float2(0, -.1)), 1); float2 w = q.p - float2(0, -.16), h = float2(.96, .46); float d = max(abs(w.x) - h.x, abs(w.y) - h.y); glow(c, SPARK, .55 * exp(-max(d, 0) * 5) * (.35 + low.x + .5 * hit.x)); lay(c, INK, in_(d - .02)); float2 g = (w + h) / (2 * h) * float2(48, 23), f = abs(frac(g) - .5); float i = floor(g.x), v_ = level((uint)(i < 24 ? 23 - i : i - 24)), up = floor(g.y) / 22; float on = step(abs(up - .5) * 2, v_ * 1.05 + .04); lay(c, lerp(lerp(SECOND, GROUND, .5), lerp(MAIN, lerp(SPARK, PALE, .4), abs(up - .5) * 2), on), step(d, 0) * smoothstep(.44, .34, max(f.x, f.y)));
+        [unroll] for (int m = 0; m < 6; m++) { float2 v = q.p - float2((m - 2.5) * .46, -1.05); float a = (atan2(v.x, v.y) - .75 * sin(q.t * (.7 + .1 * m) + m)) / .012; glow(c, m & 1 ? SPARK : PALE, exp(-a * a) * exp(-length(v) * .45) * (.25 + hit.x + .5 * band((uint)m % 5))); }
+    }
     [unroll] for (int j = 0; j < 3; j++) { float2 v = q.p - float2((j - 1) * .62 * view.z, -1.08); float a = (atan2(v.x, v.y) - .42 * sin(q.t * .5 + j * 2.1)) / (.10 + .05 * band(j)); lay(c, j == 1 ? SPARK : MAIN, exp(-pow(abs(a), 3)) * exp(-length(v) * .55) * (.30 + .45 * low.x + .25 * hit.x) * lerp(.7 * smoothstep(-.30, -.95, q.p.y), 1, q.full)); }
     [loop] for (int k = 2; k >= 0; k--)
     {
@@ -863,7 +944,6 @@ float4 garden(At q)
 float rim(At q, float deep) { return lerp(smoothstep(deep, deep * .25, q.d), 1, q.full); }
 // What is too bright turns white and never into another colour.
 float3 tame(float3 c) { float top = max(max(c.r, max(c.g, c.b)), 1); return lerp(c / top, 1, saturate((top - 1) * .45)); }
-void glow(inout float4 c, float3 col, float a) { c.rgb += col * a; c.a = saturate(c.a + a * .55); }
 // What shining things mirror: light from above, a bright band at the horizon, dark ground below. `d` points up with y.
 float3 sky(float3 d)
 {
@@ -922,6 +1002,8 @@ float4 racer(At q)
 float4 purge(At q)
 {
     float4 c = 0; float t = q.t; lay(c, lerp(MAIN, SECOND, saturate(.35 + .5 * q.p.y)), q.full); lay(c, PALE, q.full * .35 * exp(-dot(q.p, q.p) * 1.1));
+    // What was blown off hangs in the air, lit from behind, and streams away with the bass.
+    [branch] if (q.full > .01) { lay(c, behind_(q, SECOND, MAIN, lerp(SPARK, PALE, .5), 0), q.full * .75); float s = streaks(q.p, .22, -t * .55 - .3 * low.x, 34); lay(c, SPARK, q.full * saturate(s) * .45); float2 g = q.p * 1.5 + float2(0, t * .35); float a = noise(g + 1.7 * noise(g * 1.6 - t * .2)), b = noise(g * 3.6 + a * 2.6 - t * .3), f = a * .62 + b * .38; lay(c, lerp(SECOND, MAIN, saturate(f * 1.9 - .45)), q.full * .70 * smoothstep(.40, .78, f + .10 * hit.x)); }
     [unroll] for (int k = 0; k < 3; k++)
     {
         float2 from = k == 0 ? float2(view.z + .02, .86) : k == 1 ? float2(view.z * .42, 1.03) : float2(view.z + .02, -.62), to = normalize(k == 0 ? float2(-1, -.42) : k == 1 ? float2(.10, -1) : float2(-1, .36));
@@ -1013,7 +1095,9 @@ float4 road(At q)
 float4 dial(At q)
 {
     float4 c = 0; float r, a, v = saturate(.16 + .44 * low.x + .16 * low.y + .34 * hit.x), t = q.t;
-    [branch] if (q.full > .5) { lay(c, lerp(MAIN, PALE, saturate(.70 - .55 * length(q.p))), q.full); lay(c, GROUND, .90 * in_(length(q.p) - .97)); r = .90 - length(q.p); a = abs(atan2(q.p.x, q.p.y)) / (TAU * .5); a = q.p.x < 0 ? .5 - .5 * a : .5 + .5 * a; a = frac(a + .5); a = (a < .5 ? a + .5 : a - .5); a = atan2(q.p.x, -q.p.y) / TAU + .5; }
+    [branch] if (q.full > .5) { lay(c, lerp(MAIN, PALE, saturate(.70 - .55 * length(q.p))), q.full); float S = streaks(q.p, 0, -t * (.35 + .5 * v), 60); lay(c, behind_(q, SECOND, MAIN, lerp(SPARK, PALE, .35), 0), .85); lay(c, PALE, saturate(S * .65)); lay(c, GROUND, .93 * in_(length(q.p) - .97));
+        // On its face the song itself, and light that comes off the arc.
+        float L = length(q.p); lay(c, lerp(SECOND, MAIN, .4), .75 * in_(L - .97) * smoothstep(.35, 1.0, L)); float2 w = q.p - float2(0, .06), g2 = float2((w.x + .42) / .84 * 24, 0); float V = level((uint)clamp(g2.x < 12 ? 23 - g2.x * 2 : g2.x * 2 - 24, 0, 23)); lay(c, lerp(SPARK, PALE, abs(w.y) * 4), step(abs(w.x), .42) * smoothstep(.40, .32, abs(frac(g2.x) - .5)) * in_(abs(w.y) - .008 - .24 * V)); r = .90 - length(q.p); a = abs(atan2(q.p.x, q.p.y)) / (TAU * .5); a = q.p.x < 0 ? .5 - .5 * a : .5 + .5 * a; a = frac(a + .5); a = (a < .5 ? a + .5 : a - .5); a = atan2(q.p.x, -q.p.y) / TAU + .5; }
     else { r = q.d; a = abs(atan2(q.p.x, q.p.y)) / (TAU * .5); a = .10 + .80 * a; }
     float x = saturate((a - .10) / .80), n = 60, i = floor(x * n), f = abs(frac(x * n) - .5), big = step(fmod(i, 5), .5), inside = step(.10, a) * step(a, .90), red = step(.80, i / n), lit = step(i / n, v);
     float long = lerp(.075, .15, q.full) * (.55 + .45 * big); float3 col = red > .5 ? SPARK : lerp(MAIN, PALE, i / n);
@@ -1043,6 +1127,12 @@ float4 pistons(At q)
 float4 exhaust(At q)
 {
     float4 c = 0; float t = q.t, side = abs(q.p.y) , s = q.p.x < 0 ? 5 : 0; lay(c, lerp(SECOND, MAIN, .10 + .55 * sq(q.p.x / view.z)), q.full);
+    // The air shakes with the heat, and everything flies past.
+    [branch] if (q.full > .01)
+    {
+        float2 p = q.p; p.y += .020 * sin(p.x * 13 - t * 9) * (.4 + low.x) + .012 * sin(p.x * 29 + t * 13); lay(c, behind_(q, GROUND, SECOND, MAIN, 0), q.full); [unroll] for (int j = 0; j < 2; j++) { float n = 26 + 18 * j, i = floor(p.y * n), h = hash(float2(i, j + 9)), way = frac(abs(p.x) * .42 - t * (.55 + .8 * h) + h * 9); glow(c, h > .55 ? SPARK : PALE, q.full * step(.35, hash(float2(i, j + 31))) * smoothstep(.42, .20, abs(frac(p.y * n) - .5)) * smoothstep(0, .05, way) * smoothstep(.5, .05, way) * (.18 + .75 * sq(level((uint)(h * 24))))); }
+        float2 g = float2(abs(p.x) * 30, p.y); float V = level((uint)min(g.x, 23)); lay(c, lerp(PALE, SPARK, saturate(abs(p.y) * 3)), q.full * step(g.x, 24) * in_((abs(frac(g.x) - .5) - .32) / 30) * in_(abs(p.y) - .008 - .40 * V));
+    }
     [unroll] for (int k = 0; k < 2; k++)
     {
         float y0 = k ? .34 : lerp(.84, .78, q.full); [branch] if (q.full < .5 && k) continue;
@@ -1060,7 +1150,10 @@ float4 exhaust(At q)
 float4 shift_(At q)
 {
     float4 c = 0; float n = lerp(.078, .118, q.full), rows = lerp(2, 9, q.full); float2 g = float2(abs(q.p.x), q.full > .5 ? q.p.y + rows * .5 * n : 1 - .018 - abs(q.p.y)) / n, i = floor(g), v = (frac(g) - .5) * n; float u = saturate((i.x + .5) * n / view.z);
-    lay(c, lerp(PALE, MAIN, saturate(.12 + .85 * length(q.p / float2(view.z, 1)))), q.full); float board = step(0, g.y) * step(i.y, rows - 1); [branch] if (board < .5) { glow(c, SPARK, .30 * exp(-abs(abs(q.p.y) - rows * .5 * n) * 6) * (low.x + hit.x) * q.full); return c; }
+    lay(c, lerp(PALE, MAIN, saturate(.12 + .85 * length(q.p / float2(view.z, 1)))), q.full);
+    // The road rushes by above and below, brighter the harder it pulls.
+    [branch] if (q.full > .01) { float y = abs(q.p.y), z = .55 / max(y - .30, .02), x = q.p.x * z; lay(c, lerp(lerp(PALE, SPARK, .3), lerp(MAIN, SECOND, .5), saturate((y - .45) * 1.5)), q.full); float2 g2 = float2(x * 1.6, z * 1.4 + q.t * 1.9); float line_ = abs(frac(g2.x) - .5), dash = frac(g2.y); float h = hash(float2(floor(g2.x), floor(g2.y))); lay(c, h > .5 ? PALE : SPARK, q.full * smoothstep(.40, .47, line_) * step(dash, .62) * exp(-z * .22) * (.45 + .9 * low.x)); lay(c, h > .6 ? SPARK : SECOND, q.full * step(line_, .30) * step(.66, h) * step(abs(dash - .4), .22) * exp(-z * .20) * (.35 + .9 * sq(level((uint)(h * 71) % 24)))); }
+    float board = step(0, g.y) * step(i.y, rows - 1); [branch] if (board < .5) { glow(c, SPARK, .30 * exp(-abs(abs(q.p.y) - rows * .5 * n) * 6) * (low.x + hit.x) * q.full); return c; }
     lay(c, INK, board * lerp(.80, 1, q.full)); float far = abs(i.y - (rows - 1) * .5) / (rows * .5), rev = .14 + .52 * low.x + .16 * low.y + .32 * hit.x;
     float lit = q.full > .5 ? step(far, level((uint)(u * 22)) * 1.05 + .06) : step(1 - u, rev), d = length(v) - n * .35; float3 col = q.full > .5 ? lerp(lerp(PALE, SPARK, saturate(far * 2)), MAIN, saturate(far * 2 - .9)) : lerp(SPARK, MAIN, saturate(u * 1.5 - .3)); col = lerp(col, PALE, hit.x * hit.x * (1 - u) * .8);
     lay(c, lerp(INK, col, lerp(.20, 1, lit)), in_(d)); glow(c, col, lit * .55 * exp(-max(d, 0) * 5 / n) * board); lay(c, PALE, lit * .75 * smoothstep(n * .22, 0, length(v + n * .09)));
@@ -1070,7 +1163,10 @@ float4 shift_(At q)
 float4 turbo(At q)
 {
     float4 c = 0; float R = lerp(.44, .90, q.full), t = q.t; float2 v = q.full > .5 ? q.p : float2(view.z - .015 - abs(q.p.x), .985 - abs(q.p.y)); float l = length(v) / R, a = atan2(v.y, v.x) / TAU, e = 1.5 * px() / R;
-    lay(c, lerp(PALE, MAIN, saturate(length(q.p) * .62)), q.full); glow(c, SPARK, lerp(.55, .40, q.full) * exp(-abs(l - 1.02) * lerp(9, 5, q.full)) * (.25 + low.x + .5 * hit.x)); [branch] if (l > 1.16) return c;
+    lay(c, lerp(PALE, MAIN, saturate(length(q.p) * .62)), q.full);
+    // It draws the air in.
+    [branch] if (q.full > .01) { lay(c, behind_(q, SECOND, MAIN, lerp(SPARK, PALE, .4), 0), q.full * .9); float s = streaks(q.p, 1.35, t * (.40 + .3 * low.x), 42); lay(c, PALE, q.full * saturate(s * .80) * smoothstep(.85, 1.1, length(q.p))); lay(c, SPARK, q.full * .7 * saturate(streaks(q.p, 1.35, t * .27 + 4, 23)) * smoothstep(.85, 1.1, length(q.p))); }
+    glow(c, SPARK, lerp(.55, .40, q.full) * exp(-abs(l - 1.02) * lerp(9, 5, q.full)) * (.25 + low.x + .5 * hit.x)); [branch] if (l > 1.16) return c;
     lay(c, lerp(PALE, MAIN, saturate(.5 + .5 * sin(a * TAU * 2 + 1.1))), smoothstep(e, -e, l - 1.10) * lerp(.95, 1, q.full)); lay(c, INK, smoothstep(e, -e, l - 1.02));
     float N = 11, w = a * N + pow(max(l, .001), 1.5) * 1.15 - t * 2.4, f = frac(w), edge = N * e / max(l * TAU, .3); float blade = smoothstep(0, edge * 4, f) * smoothstep(.80, .80 - edge * 4, f) * smoothstep(e, -e, l - .985) * step(.20, l);
     float3 steel = lerp(lerp(SECOND, MAIN, f * 1.2), PALE, smoothstep(.35, .78, f)); steel = lerp(steel, lerp(SPARK, PALE, .25 * f), smoothstep(1.02 - .30 * low.x - .30 * hit.x, 1.10 - .22 * low.x - .2 * hit.x, l + .10 * f)); lay(c, steel, blade);
@@ -1081,7 +1177,9 @@ float4 turbo(At q)
 float4 circuit(At q)
 {
     float4 c = 0; float a = q.a, t = q.t, s, wide = lerp(.040, .070, q.full);
-    [branch] if (q.full > .5) { float2 p = q.p / float2(view.z * .52, .56); a = atan2(p.y, p.x) / TAU + .5; float A = a * TAU; s = (length(p) - (1.18 + .24 * sin(A * 3 + .7) + .13 * sin(A * 5 + 2.1) + .05 * low.x)) * .52; lay(c, lerp(PALE, MAIN, saturate(.25 + .55 * length(q.p) + .18 * step(.5, frac((q.p.x + q.p.y) * 2.2 + t * .05)))), 1); }
+    [branch] if (q.full > .5) { float2 p = q.p / float2(view.z * .52, .56); a = atan2(p.y, p.x) / TAU + .5; float A = a * TAU; s = (length(p) - (1.18 + .24 * sin(A * 3 + .7) + .13 * sin(A * 5 + 2.1) + .05 * low.x)) * .52; lay(c, lerp(PALE, MAIN, saturate(.25 + .55 * length(q.p) + .18 * step(.5, frac((q.p.x + q.p.y) * 2.2 + t * .05)))), 1);
+        // The land around it, as a map draws it, with a light at every seat.
+        float n1 = noise(q.p * 1.5 + 4), h = (n1 + .30 * noise(q.p * 3.7 + 1)) * 9 - t * .22, u = abs(frac(h) - .5) / max(fwidth(h), 1e-4) * px() * .9; lay(c, behind_(q, SECOND, MAIN, lerp(SPARK, PALE, .4), 0), .72); lay(c, lerp(MAIN, SECOND, frac(floor(h) * .37)), .40); lay(c, PALE, .55 * in_(u - .0016) * (.5 + .5 * low.x)); float2 g = q.p * 17; float4 r4 = hash4(floor(g) + 7); lay(c, r4.y > .5 ? PALE : SPARK, step(.70, r4.x) * step(.10, abs(s) - wide) * in_((length(frac(g) - .5) - .26) / 17) * saturate(.15 + 1.4 * level((uint)(r4.z * 24)))); }
     else { float A = a * TAU; s = q.d - (.125 + .035 * sin(A * 6 + .7) + .018 * sin(A * 10 + 2.1)); }
     float e = 1.4 * px(), n = lerp(150, 120, q.full), kerb = abs(abs(s) - wide - .010) - .009; lay(c, INK, q.full * .25 * smoothstep(.05, 0, abs(s + .02) - wide)); lay(c, frac(a * n * .5) < .5 ? SPARK : PALE, smoothstep(e, -e, kerb)); lay(c, lerp(GROUND, SECOND, .30), smoothstep(e, -e, abs(s) - wide)); lay(c, PALE, .8 * smoothstep(e, -e, abs(s) - .0035) * step(frac(a * n * .5), .5));
     [unroll] for (int k = 0; k < 6; k++)
@@ -1119,6 +1217,8 @@ float4 drift(At q)
     [branch] if (q.full > .5)
     {
         float grain = noise(p * 60 + float2(0, -t * 40)); lay(c, lerp(lerp(MAIN, PALE, saturate(.55 - .45 * p.y)), SECOND, .12 + .14 * grain), 1);
+        // Kerbs along the road, and its line.
+        float edge = view.z - abs(p.x), run = frac((p.y - t * .9) * 1.7); lay(c, run < .5 ? PALE : SPARK, in_(edge - .17)); lay(c, INK, .7 * in_(abs(edge - .18) - .008)); lay(c, PALE, .85 * in_(max(abs(p.x - .06) - .016, abs(frac((p.y - t * .9) * .9) - .5) / .9 - .22))); float sk = streaks(float2(p.x, p.y + 3), 0, t * .2, 90); lay(c, INK, .16 * saturate(sk));
         [unroll] for (int k = 0; k < 2; k++) { float mid = (k ? .46 : -.34) + .52 * sin(p.y * 1.5 - t * .55 + k * .3) + .16 * sin(p.y * 3.3 - t * .9), lean = .52 * 1.5 * cos(p.y * 1.5 - t * .55 + k * .3); float x = (p.x - mid) / sqrt(1 + lean * lean); float on = smoothstep(.095, .080, abs(x)); float tread = smoothstep(.22, .30, abs(frac((p.y - t * .9) * 9 + abs(x) * 7) - .5)); lay(c, INK, on * (.58 + .34 * tread)); lay(c, SPARK, .75 * smoothstep(.016, .004, abs(abs(x) - .094)) * (.35 + low.x)); }
     }
     else { float mid = .075 + .030 * sin(p.x * 3.1 + t * .8), x = b - mid; lay(c, INK, .88 * smoothstep(.034, .028, abs(x)) * (.72 + .28 * smoothstep(.2, .3, abs(frac(p.x * 11 - t * 2.4 + abs(x) * 12) - .5)))); lay(c, SPARK, smoothstep(.008, .002, abs(abs(x) - .033))); }
@@ -1350,6 +1450,12 @@ float4 soap(At q)
 float4 orbs(At q)
 {
     float4 c = 0; lay(c, lerp(lerp(PALE, MAIN, saturate(.5 + .55 * q.p.y)), SECOND, saturate(q.p.y - .45)), q.full);
+    // The largest hangs in the middle, on rings of light, and the others go around it.
+    [branch] if (q.full > .5)
+    {
+        lay(c, behind_(q, SECOND, MAIN, PALE, 0), .7); float R = .40 + .05 * low.x + .05 * hit.x; float2 v = q.p / R; float d2 = dot(v, v), l = sqrt(d2), A = atan2(v.y, v.x) / TAU + .5; [unroll] for (int m = 0; m < 4; m++) { float R2 = 1.28 + .34 * m, on = band(m), n = 48 + 16 * m, f = abs(frac(A * n + q.t * (.4 + .1 * m) * (m & 1 ? 1 : -1)) - .5); lay(c, m & 1 ? PALE : SPARK, (.25 + .85 * on) * in_((abs(l - R2) - .030 - .09 * on) * R) * smoothstep(.36, .28, f)); }
+        glow(c, SPARK, .55 * exp(-max(l - 1, 0) * 3.4) * step(1, l) * (.4 + low.x)); [branch] if (d2 < 1.02) { float z = sqrt(saturate(1 - d2)); float3 n = float3(v.x, -v.y, -z); n = normalize(n + .10 * low.x * sin(v.yxx * 9 + q.t * 3)); float3 m = reflect(float3(0, 0, 1), n); float e2 = pow(1 - z, 2.2), bands = sin((v.y + .25 * sin(v.x * 2.4 + q.t * .6)) * 9 - q.t * 1.1); lay(c, lerp(lerp(sky(m), lerp(MAIN, SPARK, .5 + .5 * bands), .38), PALE, .75 * e2) + PALE * .9 * smoothstep(.20, .05, length((v - float2(-.38, -.46)) * float2(1, 1.4))), in_((l - 1) * R)); }
+    }
     float2 e = float2(view.z - .10, .92) * lerp(1, .90, q.full); float first = floor(frac((atan2(q.p.y / e.y, q.p.x / e.x) - q.t * .045) / TAU) * 10);
     [loop] for (int j = -1; j < 2; j++)
     {
@@ -1408,7 +1514,18 @@ float4 disco(At q)
 // Every beat sends one up.
 float4 fireworks(At q)
 {
-    float4 c = 0; lay(c, lerp(SECOND, MAIN, saturate(.2 + .6 * q.p.y)), q.full); lay(c, PALE, q.full * .30 * smoothstep(.2, 1.1, q.p.y)); float here = rim(q, .56);
+    float4 c = 0; float here = rim(q, .56), wet = 1;
+    // Over a town by the water, and more of them the livelier it gets.
+    [branch] if (q.full > .5)
+    {
+        float shore = .56; float2 p = q.p; [flatten] if (p.y > shore) { p.y = 2 * shore - p.y; p.x += .018 * sin(q.p.y * 70 + q.t * 3) * saturate((q.p.y - shore) * 6); wet = .5; } lay(c, lerp(lerp(GROUND, SECOND, .55), lerp(MAIN, SPARK, .25), smoothstep(-.7, shore, p.y)), 1); lay(c, PALE, .55 * exp(-(shore - p.y) * 5));
+        [loop] for (int j = 0; j < 7; j++)
+        {
+            float speed = .42 + .05 * j, clock = q.t * speed + j * .37 + 5, age = frac(clock) * 2.4, seed = floor(clock); float4 r = hash4(float2(seed, j + 211)); float on = .35 + 1.0 * band((uint)j % 5) + .5 * hit.x; float2 at_ = float2((r.x * 2 - 1) * view.z * .82, lerp(-.78, .12, r.y)); float open = 1 - exp(-age * 3.0), R = lerp(.26, .62, r.z) * open, n = r.w > .5 ? 34 : 22; float2 v = p - at_; float l0 = length(v); glow(c, PALE, wet * on * 1.1 * exp(-l0 * 8) * exp(-age * 6)); [branch] if (l0 > R * 1.2 + .25) continue;
+            v.y -= .09 * age * age; float l = length(v), a = atan2(v.y, v.x) / TAU * n + r.w * 9, i = floor(a), u = (frac(a) - .5) / n * TAU * l, h = hash(float2(i, seed + j)); float far = R * (r.w > .5 ? .80 + .20 * h : .50 + .50 * h), die = saturate(1.7 - age * .85), w = .0035; float trail = w / (abs(u) + w) * smoothstep(far * .15, far, l) * step(l, far), head = exp(-length(float2(u, l - far)) * 70); float3 col = h < .5 ? SPARK : h < .8 ? PALE : lerp(MAIN, PALE, .3); glow(c, col, wet * on * die * (1.0 * trail + 1.9 * head * (.6 + .4 * sin(time.y * 34 + i * 7)))); glow(c, SPARK, wet * .22 * on * die * exp(-l * 5));
+        }
+        float x = q.p.x * 9, i = floor(x); float4 r = hash4(float2(i, 401)); float up = shore - .05 - .17 * r.x * r.x - .02 * step(.7, r.y); float2 g = float2(x * 6, p.y * 46); lay(c, lerp(INK, SECOND, .25), in_(up - p.y)); lay(c, PALE, .85 * step(up + .015, p.y) * step(.62, hash(floor(g))) * step(max(abs(frac(g.x) - .5), abs(frac(g.y) - .5)), .30) * wet); lay(c, SECOND, .35 * step(shore, q.p.y));
+    }
     [unroll] for (int k = 0; k < 4; k++)
     {
         float age = ring[k].z; [branch] if (age > 2.2) continue; float4 r = hash4(float2(floor(ring[k].w * 4096), k + 11)); float2 at_ = float2((k % 2 ? -1 : 1) * view.z * lerp(.50, .92, r.z), lerp(-.80, lerp(.80, .35, q.full), r.y)), v = q.p - at_;
@@ -1551,6 +1668,238 @@ float4 shards(At q)
 // ---- Deep ----
 // Rooms one looks into, for the whole screen alone: a ray for every dot, and what it meets. Where the ground is a mirror, the
 // room is simply folded at it, so what is mirrored costs nothing.
+// ---- Machines that never were, and what is made of circles and lines ----
+// Fills the screen, or on the desktop its rim.
+float4 whole(At q, float3 col, float x) { return float4(any_(tame(col), x), 1) * lerp(smoothstep(.60, .12, q.d), 1, q.full); }
+// Deep, slowly moving light behind things, from one colour into another.
+float3 deep_(At q, float lift_)
+{
+    float n = noise(q.p * 1.1 + float2(q.t * .05, -q.t * .04)), r = length(q.p) / view.z;
+    return lerp(lerp(SECOND, MAIN, saturate(.35 + .75 * (n - .5) - .35 * q.p.y)), GROUND, saturate(.02 + .55 * r)) * (.74 + .30 * low.x + lift_);
+}
+// Points of light that drift past, near and far.
+float dust(float2 p, float t)
+{
+    float s = 0;
+    [unroll] for (int k = 0; k < 2; k++) { float2 g = p * (4.5 + 4 * k) + float2(t * .10 * (k + 1), -t * .07) + k * 7.7; float4 r = hash4(floor(g) + k * 31); float d = length(frac(g) - .5 - (r.xy - .5) * .7); s += step(.62, r.z) * exp(-d * d * lerp(160, 420, r.w)) * (.35 + .65 * sq(sin(time.y * (.5 + r.w) + r.x * 20))); }
+    return s;
+}
+// How far it is to the figure that two swings draw together, and where on it that is. Every x is met 2 `m` times and every y
+// 2 `n` times, so nothing has to be walked along.
+float2 figure(float2 p, float2 size, int m, int n, float a, float b)
+{
+    float2 best = float2(9, 0), v = p / size, g = asin(clamp(v, -.9999, .9999));
+    [loop] for (int i = 0; i < 2 * m; i++) { float u = ((i & 1 ? 3.14159265 - g.x : g.x) + (i / 2) * TAU - a) / m, s, c; sincos(u * n + b, s, c); float slope = c * n * size.y / (cos(u * m + a) * m * size.x + 1e-4), e = p.y - s * size.y, d = max(length(float2(p.x - clamp(p.x, -size.x, size.x), e / sqrt(1 + slope * slope))), (abs(e) - .16) * .6); if (d < best.x) best = float2(d, u); }
+    [loop] for (int j = 0; j < 2 * n; j++) { float u = ((j & 1 ? 3.14159265 - g.y : g.y) + (j / 2) * TAU - b) / n, s, c; sincos(u * m + a, s, c); float slope = c * m * size.x / (cos(u * n + b) * n * size.y + 1e-4), e = p.x - s * size.x, d = max(length(float2(p.y - clamp(p.y, -size.y, size.y), e / sqrt(1 + slope * slope))), (abs(e) - .16) * .6); if (d < best.x) best = float2(d, u); }
+    return best;
+}
+// An oscilloscope draws what it hears, and its screen glows on for a while.
+float4 scope(At q)
+{
+    float2 p = lerp(float2(q.p.x, (q.p.y - .60) * 2.4), q.p, q.full); p *= 1 + .045 * dot(p, p) * q.full; float t = q.t * .42; p.y += .05 * (noise(float2(p.x * 9 + q.t * 3, 3)) - .5) * (band(3) + hit.x);
+    float2 one = figure(p, float2(lerp(1.6, 1.30, q.full), .74) * (.92 + .10 * low.x + .07 * hit.x), 3, 2, t, t * .61), two = figure(p, float2(1.58, .88) * (.94 + .08 * band(2)), 2, 5, -t * .8, t * .37); float m = one.x, m2 = two.x, u_ = one.y;
+    float head = exp(-frac(time.y * .55 - u_ / TAU) * 2.6), w = .0085 + .006 * hit.x; float3 col = lerp(GROUND, lerp(SECOND, MAIN, .25), .55 + .35 * noise(p * 1.4 + t * .2)) * (.80 + .35 * low.x) * (1 - .18 * dot(p, p) * q.full);
+    float2 g = abs(frac(p * 5) - .5), fine = abs(frac(p * 25) - .5); float lines = smoothstep(.5 - 7 * px(), .5, max(g.x, g.y)), ticks = smoothstep(.40, .5, fine.x) * step(abs(p.y), .018) + smoothstep(.40, .5, fine.y) * step(abs(p.x), .018); col += MAIN * (lines * .30 + ticks * .55);
+    col += lerp(MAIN, SECOND, .3) * (pow(w / (m2 + w), 1.15) * .85 + .20 * exp(-m2 * 9)); col = lerp(col, PALE, saturate(pow(w / (m + w), 1.8) * (.45 + 1.1 * head))); col += SPARK * (pow(w / (m + w), .95) * (.35 + .9 * head) + .28 * exp(-m * 7) * (.5 + low.x));
+    col *= .90 + .10 * sin(q.p.y * view.y * .5 * 1.05); return whole(q, col, .22 * p.x + .30 * length(p) - .10 * p.y);
+}
+// Rings through rings through rings: where they cross, new ones appear.
+float4 moire(At q)
+{
+    float t = q.t * .16; float2 a = .46 * float2(sin(t * 1.7), cos(t * 1.3)), b = .52 * float2(cos(t * 1.1 + 2), sin(t * 1.9)), c = .30 * float2(sin(t * .7 + 4), cos(t * .9)); float la = length(q.p - a), lb = length(q.p - b), lc = length(q.p - c); const float N = 44; float w = N * px() * 1.1;
+    float x = sin(la * N - q.t * 1.6), y = sin(lb * N + q.t * 1.3), z = sin(lc * N * .5 - q.t * .9), v = x * y; float k = smoothstep(-w, w, v), n = smoothstep(-w, w, z);
+    float shape = .5 + .5 * cos((la - lb) * N), deep = .5 + .5 * cos((la - lc) * 9 + q.t * .4); float3 col = lerp(lerp(GROUND, SECOND, .35 + .65 * deep), lerp(MAIN, SPARK, shape * (.35 + .65 * band(2))), k); col = lerp(col, lerp(col, PALE, .55), n * k * (.4 + .6 * deep));
+    float wave = exp(-sq((frac(la * .55 - q.t * .30) - .5) * 7)); col += PALE * k * wave * (.25 + .7 * hit.x + .4 * low.x); col *= .62 + .55 * deep; return whole(q, col, shape * .4 + la * .3);
+}
+// Pipes that meet however they are laid, with light running through them.
+float3 pipes(float2 p, float size, float seed, float t, float3 dark, float3 bright, out float on)
+{
+    float2 g = p * size, c = floor(g), f = frac(g) - .5; float4 r = hash4(c + seed); if (r.x < .5) f.x = -f.x; float2 k = f.x + f.y > 0 ? .5 : -.5; f -= k; float l = length(f), d = (l - .5) / .165, aa = px() * size / .165; on = smoothstep(1 + aa, 1 - aa, abs(d));
+    float h = sqrt(saturate(1 - d * d)); float2 n = f / max(l, .001) * d; if (r.x < .5) n.x = -n.x; float a = atan2(f.y, f.x) / TAU * 4, odd = abs(fmod(abs(c.x + c.y), 2)) * 2 - 1; float lit = saturate(dot(float3(n, h), float3(-.42, -.62, .66))), run = frac(a * .5 * odd + t + r.y * 2);
+    float3 col = lerp(dark, bright, .22 + .85 * lit) + PALE * pow(lit, 14) * .8; return col + SPARK * (pow(1 - run, 7) * 1.7 * h * (.4 + .9 * level((uint)(r.z * 24))) + .5 * h * h * sq(level((uint)(r.w * 24))));
+}
+float4 pipework(At q)
+{
+    float2 p = q.p + float2(q.t * .045, q.t * .03); float a, b, shade; float3 col = deep_(q, 0) * .8; float3 far = pipes(turn(q.p, .3) * 1.0 - q.t * .02, 5.6, 3, q.t * .20, GROUND, lerp(SECOND, MAIN, .35), b); col = lerp(col, far * .75, b);
+    float3 s_ = pipes(p + float2(.035, .055), 2.35, 11, 0, 0, 0, shade); col *= 1 - .55 * shade; float3 near = pipes(p, 2.35, 11, q.t * .26, SECOND, MAIN, a); col = lerp(col, near, a); return whole(q, col, length(q.p) * .3 + a * .2);
+}
+// A sheet folded into a thousand facets; every breath of the music runs through it.
+float4 facets(At q)
+{
+    float2 p = q.p * 3.1 + float2(q.t * .05, q.t * .02), s = float2(p.x - p.y * .57735, p.y * 1.1547), c = floor(s), f = s - c; float up = step(1, f.x + f.y); float2 v[3]; v[0] = c + up; v[1] = c + float2(1, 0); v[2] = c + float2(0, 1); float3 h; float t = q.t * .22;
+    [unroll] for (int k = 0; k < 3; k++) { float4 r = hash4(v[k]); h[k] = sin(t * (1 + r.x) + r.y * 20) * .55 + 1.0 * level((uint)(r.z * 24)) * (.5 + .5 * r.w); }
+    float2 e = up > .5 ? -float2(h[2] - h[0], h[1] - h[0]) : float2(h[1] - h[0], h[2] - h[0]); if (up > .5) e = float2(h[0] - h[2], h[0] - h[1]); float3 n = normalize(float3(-e.x, -(e.y * 1.1547 - e.x * .57735), 1.25)); float a = up > .5 ? 1 - f.y : f.x, b = up > .5 ? 1 - f.x : f.y, m = min(min(a, b), 1 - a - b); float4 id = hash4(c * 2 + up + .5);
+    float lit = saturate(dot(n, normalize(float3(-.5, -.75, .62)))), shine_ = pow(saturate(dot(n, normalize(float3(.35 * sin(q.t * .3), -.35, 1)))), 26); float3 col = lerp(lerp(GROUND, SECOND, .75), lerp(MAIN, SPARK, id.x * id.x * .8), saturate(lit * 1.25)) * (.55 + .75 * lit); col = lerp(col, PALE, saturate(shine_ * (.55 + .5 * hit.x) + sq(saturate(lit - .72)) * 3));
+    float w = px() * 3.1 * 1.4; col = lerp(PALE, col, .55 + .45 * smoothstep(0, w * 1.6, m)); col += SPARK * exp(-m * 16) * sq(level((uint)(id.y * 24))) * (.55 + .8 * hit.x); col *= .80 + .42 * b; return whole(q, col, id.z * .35 + lit * .2);
+}
+// Waves from seven sides at once make a pattern that is everywhere alike and nowhere the same.
+float4 quasi(At q)
+{
+    float2 p = turn(q.p, q.t * .025) * (15 - 1.2 * low.x), g = 0; float v = 0; [unroll] for (int k = 0; k < 7; k++) { float s, c, a = k * .4487990; sincos(a, s, c); float w = dot(p, float2(c, s)) + q.t * (.42 + .05 * k) * (k & 1 ? 1 : -1), s1, c1; sincos(w, s1, c1); v += c1; g -= s1 * float2(c, s); }
+    v /= 7; g /= 7; float3 n = normalize(float3(-g * 1.5, .62)); float lit = saturate(dot(n, normalize(float3(-.5, -.65, .7)))), u = v * 1.9 + .5; float3 col = lerp(GROUND, SECOND, smoothstep(-.15, .35, u)); col = lerp(col, MAIN, smoothstep(.34, .62, u)); col = lerp(col, SPARK, smoothstep(.72, 1.02, u)); col = lerp(col, PALE, smoothstep(1.12, 1.55, u)); col *= .45 + .95 * lit;
+    col += PALE * pow(lit, 18) * .55; float line_ = abs(frac(u * 3 - q.t * .25) - .5), wd = length(g) * 15 * 1.9 * 3 * px(); col += lerp(SPARK, PALE, .5) * smoothstep(wd + .05, .0, line_) * (.18 + .75 * band(3)); col += SPARK * smoothstep(1.0, 1.7, u) * hit.x * 1.2; return whole(q, col, u * .28 + length(q.p) * .15);
+}
+// Something is out there. The beam finds it on the beat.
+float4 radar(At q)
+{
+    float2 mid = float2(0, lerp(1.02, .04, q.full)), v = q.p - mid; float r = length(v) / lerp(1.35, .92, q.full), a = atan2(v.x, -v.y) / TAU, sweep = frac(time.y * .16), behind = frac(sweep - a), w = px() / lerp(1.35, .92, q.full); float3 col = deep_(q, 0) * .72; float in_disc = smoothstep(1 + w, 1 - w, r); col = lerp(col, lerp(GROUND, SECOND, .55 - .25 * r), .82 * in_disc);
+    float rings = 0; [unroll] for (int k = 1; k <= 4; k++) rings += smoothstep(w * 2.2, w * .7, abs(r - k * .25)) * (k == 4 ? 1.6 : .75); float n = abs(frac(a * 72) - .5) / 72 * TAU * r, big = abs(frac(a * 12) - .5) / 12 * TAU * r; float tick = smoothstep(.5 / 72 * TAU * r - w * 2, .5 / 72 * TAU * r, n) * step(.945, r) + smoothstep(.5 / 12 * TAU * r - w * 1.6, .5 / 12 * TAU * r, big) * (step(.90, r) + .35); rings += tick * step(r, 1);
+    col += lerp(MAIN, PALE, .25) * rings * (.62 + .5 * low.y); float beam = exp(-behind * 7) * in_disc; col += MAIN * beam * (.85 + .4 * low.x) + PALE * smoothstep(.006, 0, behind) * in_disc * 1.1;
+    // What it finds: the sound, part by part, going round, and things that come and go.
+    float l = level((uint)(abs(a) * 47.9)), edge = .30 + .42 * l; col += SPARK * smoothstep(.030, .0, abs(r - edge)) * (.25 + 1.3 * exp(-behind * 3.2)) * in_disc + SPARK * .16 * step(r, edge) * exp(-behind * 3) * in_disc;
+    [unroll] for (int j = 0; j < 7; j++) { float4 h = hash4(float2(j, floor(time.y * .16 - .02 * j) + 3)); float2 at_ = turn(float2(0, -(.25 + .62 * h.x)), h.y * TAU) * lerp(1.35, .92, q.full); float far = length(v - at_), age = frac(sweep - h.y); col += lerp(SPARK, PALE, h.z) * (smoothstep(.030, .018, far) + .55 * exp(-far * 22) + smoothstep(.007, .003, abs(far - .05 - .16 * age)) * (1 - age)) * exp(-age * 2.2) * 1.35; }
+    col += SPARK * dust(q.p, q.t) * .5 * (1 - in_disc) + lerp(MAIN, SPARK, .4) * exp(-max(r - 1, 0) * 9) * (1 - in_disc) * (.35 + .5 * hit.x); return whole(q, col, r * .35 + a);
+}
+// Foil that breaks the light: turn it, and all of it changes.
+float4 foil(At q)
+{
+    float t = q.t * .12; float2 p = q.p, w = float2(noise(p * 1.1 + t), noise(p * 1.1 + 5.3 - t)) - .5; p += w * .75; float2 g = turn(p, .62) * 8.5, id = floor(g), f = frac(g) - .5; float4 r = hash4(id); float star = min(abs(f.x) + abs(f.y), .75 * (max(abs(f.x), abs(f.y)) + .5 * min(abs(f.x), abs(f.y)))), cut = smoothstep(.36, .33, star), fold = f.x * f.y > 0 ? 1 : -1;
+    float x = dot(p, float2(.55, .32)) + .42 * w.x + t * 1.4 + cut * (.16 * fold + .10 * r.x) + .10 * low.x; float s = .5 + .5 * sin(x * TAU * 1.25), s2 = .5 + .5 * sin(x * TAU * 2.1 + 1.3); float3 col = lerp(lerp(MAIN, SECOND, s), lerp(SPARK, PALE, s2), .5 + .5 * sin(x * TAU * .8 + 2)); col = lerp(col, PALE, .55 * pow(s2, 5)); col *= .80 + .30 * cut * fold * .5 + .22 * s;
+    float glint = pow(.5 + .5 * sin(x * 21 + r.y * TAU + q.t * .8), 24); col += PALE * glint * (cut * .75 + .12) * (.5 + .9 * band(4)); float sweep = exp(-sq((frac(dot(q.p, float2(.30, .18)) - q.t * .07) - .5) * 9)); col += lerp(PALE, SPARK, .3) * sweep * (.30 + .45 * hit.x); return whole(q, col, x * .5 + cut * .08);
+}
+// Fans of gold over fans of gold, as on the houses of another age.
+float4 deco(At q)
+{
+    float2 p = q.p * 1.35 + float2(0, -q.t * .040), v = 0; float w = px() * 1.35; float2 id = 0;
+    // The lowest that reaches here lies on top.
+    [loop] for (int k = 0; k < 6; k++) { float n = floor((p.y + .5) * 4) - k, off = .5 * abs(fmod(abs(n), 2)), x = floor(p.x - off + .5) + off; v = p - float2(x, n * .25); if (dot(v, v) < .25) { id = float2(x * 2, n); break; } }
+    float4 r = hash4(id + 3); float l = length(v) * 2, a = atan2(v.x, -v.y) / TAU, on = level((uint)(r.x * 24)), ring_ = l * 4, i = floor(ring_), f = frac(ring_), rays = abs(frac(a * 26) - .5), aa = w * 8;
+    float3 body = lerp(lerp(GROUND, SECOND, .8), MAIN, saturate(.10 + .26 * i + .40 * on)); if (i < 1) body = lerp(MAIN, SPARK, .4 + .6 * on); bool fan = i > .5 && i < 2.5; if (fan) body = lerp(body, lerp(SPARK, MAIN, .4), .55 * smoothstep(.20, .30, rays));
+    body *= .62 + .50 * saturate(1.05 - l) + .16 * f; float gold = max(smoothstep(.5 - .055 - aa, .5 - .055, abs(f - .5)), fan ? smoothstep(.045 + w * 8 / max(l, .15), .02, rays) * .8 : 0), gleam = .5 + .5 * sin(a * 8 + q.t * .7 + id.x * .9 + id.y * .7 + l * 3);
+    float3 col = lerp(body, lerp(lerp(MAIN, PALE, .60), PALE, gleam), saturate(gold)); float wave = exp(-sq((l - frac(q.t * .24 + r.y) * 1.3) * 7)); col += lerp(SPARK, PALE, .3) * (wave * (.15 + .70 * on) + exp(-l * 6) * (.20 + .9 * hit.x * r.z)); col *= lerp(.55, 1.05, smoothstep(1.0, .86, l)); return whole(q, col, l * .25 + r.z * .3);
+}
+// A cube of four dimensions turns, and only its shadow can be seen.
+float4 hyper(At q)
+{
+    float2 p = lerp(float2(q.p.x, (q.p.y - .72) * 1.5), q.p, q.full); float t = q.t * .30, s1, c1, s2, c2, s3, c3; sincos(t, s1, c1); sincos(t * .73 + 1, s2, c2); sincos(t * .41 + .5, s3, c3); float2 v[16]; float near[16]; float size = .92 + .07 * hit.x + .06 * low.x;
+    [unroll] for (int i = 0; i < 16; i++) { float4 x = float4(i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1, i & 8 ? 1 : -1); x.xw = float2(c1 * x.x - s1 * x.w, s1 * x.x + c1 * x.w); x.yz = float2(c2 * x.y - s2 * x.z, s2 * x.y + c2 * x.z); x.zw = float2(c3 * x.z - s3 * x.w, s3 * x.z + c3 * x.w); x.xz = float2(.8 * x.x - .6 * x.z, .6 * x.x + .8 * x.z); float k = 2.5 / (3.3 - x.w); float3 y = x.xyz * k; float z = 3.6 / (4.6 - y.z); v[i] = y.xy * z * size * .62; near[i] = k * z; }
+    float line_ = 0, haze = 0, node = 0, hue_ = 0;
+    [unroll] for (int axis = 0; axis < 4; axis++) [unroll] for (int a = 0; a < 16; a++) if ((a >> axis & 1) == 0) { int b = a | 1 << axis; float2 A = v[a], d = v[b] - A, u = p - A; float k = saturate(dot(u, d) / dot(d, d)), l = length(u - d * k), n = lerp(near[a], near[b], k), on = bar[(axis * 8 + a) / 4 % 6][(axis * 8 + a) % 4], w = .0058 * n * (.75 + .7 * on), s = w / (l + w); s *= sqrt(s) * (.55 + .45 * n); line_ += s; hue_ += s * axis; haze += n * (.3 + on) / (1 + sq(l * 13)); }
+    [unroll] for (int j = 0; j < 16; j++) { float l = length(p - v[j]) / near[j]; node += smoothstep(.030, .019, l) + .010 / (l + .03); } hue_ *= .30;
+    float r = length(q.p); float3 col = deep_(q, .10); float2 g = float2(atan2(q.p.y, q.p.x) / TAU * 24, log(r + .05) * 3.8 - q.t * .22); col += MAIN * .16 * smoothstep(.44, .5, max(abs(frac(g.x) - .5), abs(frac(g.y) - .5))) * saturate(r) * (.5 + low.y); col += SPARK * dust(q.p, q.t) * .6;
+    col += lerp(MAIN, SPARK, .4) * haze * .050 * (.6 + .9 * low.x + .5 * hit.x); col = lerp(col, lerp(lerp(SPARK, MAIN, saturate(hue_ / max(line_, .01))), PALE, saturate(line_ * .7 - .1)), saturate(line_ * 1.5)); col = lerp(col, PALE, saturate(node)); return whole(q, col, hue_ / max(line_, .01) + r * .2);
+}
+// Range after range of mountains, and each is a moment of the song.
+float4 ridges(At q)
+{
+    float2 p = q.p; float3 col = lerp(PALE, MAIN, saturate(.50 + .75 * p.y)); col = lerp(col, SECOND, saturate(-.35 - p.y) * .8); float sun = length(p - float2(0, -.34)); col = lerp(col, PALE, smoothstep(.40 + px(), .40 - px(), sun) * q.full * .9); col += SPARK * exp(-max(sun - .40, 0) * 4.5) * (.30 + .55 * low.x) * q.full; float line_ = 0, k_ = 1;
+    [loop] for (int i = 0; i < 17; i++)
+    {
+        float n = i / 16.0, base = lerp(.99, lerp(.72, -.10, q.full), n), x = p.x * lerp(1.0, 1.7, n), wide = exp(-sq(p.x / lerp(1.5, .95, n)) * 1.3), g = x * 5.2 + i * 7.31 + q.t * .10 * (i & 1 ? 1 : -1), l = level((uint)(abs(p.x) / view.z * 17 + i) % 24); float h = (noise(float2(g, i * 3.7)) * .62 + noise(float2(g * 2.7, i * 5.1 + q.t * .25)) * .38); h = h * h * (.30 + .95 * l) * (.20 + .80 * wide) * lerp(.24, .44, q.full) * (1 + .18 * hit.x); float y = p.y - (base - h), w = px() * 1.5;
+        [branch] if (y > -w) { float3 body = lerp(lerp(GROUND, SECOND, .35 + .4 * n), lerp(MAIN, PALE, .25 * n), n * .85); body = lerp(body, lerp(MAIN, SPARK, .5), exp(-max(y, 0) * 15) * .75); col = lerp(col, body, saturate(y / w + .5)); line_ = smoothstep(w * 2.4, w * .5, abs(y)); col = lerp(col, PALE, line_ * (.75 + .25 * h)); col += SPARK * exp(-abs(y) * 60) * (.25 + .9 * l); k_ = n; break; }
+        line_ = max(line_, exp(-abs(y) * 55) * .4);
+    }
+    col += SPARK * line_ * .25; return whole(q, col, k_ * .5 + p.y * .1);
+}
+// Cubes from a time when all games had them. They breathe, each with its part.
+float4 cubes(At q)
+{
+    float2 p = q.p * 3.0 + float2(q.t * .08, q.t * .05); const float2 s_ = float2(1.7320508, 3); float2 a = p - s_ * floor(p / s_) - s_ * .5, b = p - s_ * .5 - s_ * floor((p - s_ * .5) / s_) - s_ * .5, g = dot(a, a) < dot(b, b) ? a : b, id = p - g; float4 r = hash4(floor(id * 4 + .5)); float l = level((uint)(r.x * 24)), aa = px() * 3; float3 col = 0; float k = 1; float2 v = g;
+    // Cubes in cubes, every second one hollow.
+    [loop] for (int i = 0; i < 3; i++)
+    {
+        float2 e = abs(v); float hex = max(e.x * 1.1547, e.x * .57735 + e.y); [branch] if (hex > 1 + aa * k) break; float in_ = smoothstep(1 + aa * k, 1 - aa * k, hex), way = i & 1 ? -1 : 1; float2 w = v * way; float top = step(w.y, -abs(w.x) * .57735), left = step(w.x, 0) * (1 - top); float d = min(abs(w.y + abs(w.x) * .57735), top > .5 ? 9 : abs(w.x)); float2 uv = top > .5 ? float2(w.x * .57735 + w.y, -w.x * .57735 + w.y) + 1 : float2(abs(w.x) * 1.1547, w.y - abs(w.x) * .57735);
+        float3 face = top > .5 ? lerp(MAIN, PALE, .55 + .35 * l) : left > .5 ? lerp(SECOND, MAIN, .55 + .3 * r.y) : lerp(GROUND, SECOND, .72); if (r.z > .72) face = lerp(face, SPARK, top > .5 ? .55 : .35); face *= .80 + .30 * saturate(top > .5 ? 1 + w.y * .3 : 1 - w.y * .45); face += SPARK * sq(l) * (.30 + .5 * hit.x) * (i == 2 ? 1.6 : .5); face = lerp(PALE, face, .35 + .65 * smoothstep(0, .028 + aa * k, min(d, 1 - hex))); col = lerp(col, face, in_); float next = .30 + .42 * saturate(l + .25 * sin(q.t * .6 + r.w * 9)); v /= next; k /= next;
+    }
+    col *= .72 + .38 * noise(q.p * 1.3 - q.t * .08) + .12 * hit.x; return whole(q, col, r.y * .45 + length(q.p) * .12);
+}
+// Two reels, a strip of tape, and needles that jump.
+float reel(float2 v, float R, float wound, float turn_, inout float4 c)
+{
+    float l = length(v), a = atan2(v.y, v.x) / TAU + turn_, w = px(); lay(c, lerp(GROUND, INK, .55), in_(l - wound)); lay(c, SECOND, in_(abs(l - wound) - .006)); lay(c, lerp(SECOND, MAIN, .5 + .5 * sin(a * TAU * 2)), .22 * in_(l - wound) * (.5 + .5 * sin(l * 260)));
+    float hub_ = R * .46; lay(c, PALE, in_(l - hub_)); lay(c, lerp(MAIN, SPARK, .35 * hit.x), in_(abs(l - hub_ * .82) - .010)); float tooth = abs(frac(a * 6) - .5) / 6 * TAU * l; lay(c, GROUND, in_(l - hub_ * .56)); lay(c, PALE, in_(max(tooth - .013, max(l - hub_ * .60, hub_ * .34 - l)))); return l;
+}
+float4 cassette(At q)
+{
+    float4 c = 0; float t = q.t * .20, done_ = .5 + .38 * sin(time.y * .02), kick = 1 + .020 * hit.x; float3 back = deep_(q, .05); float2 far = abs(frac(turn(q.p, .5) * 2.2 + q.t * .05) - .5); back = lerp(back, lerp(MAIN, SPARK, .4), .22 * smoothstep(.10, .06, abs(max(far.x, far.y) - .3)) * (.5 + low.x)); lay(c, back + SPARK * dust(q.p, q.t) * .5, q.full);
+    [branch] if (q.full > .5)
+    {
+        float2 p = (q.p - float2(0, .02)) / kick; float2 e = abs(p) - float2(1.12, .70) + .08; float box = length(max(e, 0)) + min(max(e.x, e.y), 0) - .08; glow(c, SPARK, .55 * exp(-max(box, 0) * 7) * (.35 + .8 * low.x)); lay(c, INK, in_(box - .014)); lay(c, lerp(lerp(SECOND, MAIN, .18), GROUND, saturate(.45 + p.y * .7)), in_(box));
+        // The label, striped as they were.
+        e = abs(p - float2(0, -.10)) - float2(1.00, .47) + .05; float label = length(max(e, 0)) + min(max(e.x, e.y), 0) - .05; float s = (p.y + .10 + .47) / .94; float3 stripe = s < .24 ? PALE : lerp(PALE, lerp(lerp(SPARK, MAIN, saturate((s - .4) * 2.2)), SECOND, saturate((s - .72) * 3)), step(.12, frac((s - .24) * 6.6))); lay(c, stripe, in_(label));
+        // What is written on it is what is heard.
+        float x = p.x + .86, n = floor(x / .036); float tall = .012 + .060 * level((uint)abs(n) % 24); lay(c, lerp(MAIN, INK, .3), in_(max(max(abs(frac(x / .036) - .5) * .036 - .011, abs(p.y + .455) - tall), abs(p.x) - .86)));
+        e = abs(p - float2(0, -.02)) - float2(.66, .25) + .10; float win = length(max(e, 0)) + min(max(e.x, e.y), 0) - .10; lay(c, INK, in_(win - .014)); lay(c, lerp(GROUND, SECOND, .35), in_(win)); [branch] if (win < 0) { float2 u = p - float2(0, -.02); reel(u - float2(-.40, 0), .20, sqrt(lerp(.012, .056, done_)), t, c); reel(u - float2(.40, 0), .20, sqrt(lerp(.056, .012, done_)), t * 1.1, c); lay(c, PALE, .16 * smoothstep(.02, .0, abs(u.x * .5 + u.y - .02) - .05)); }
+        float foot = max(abs(p.y - .56 - .02) - .115, abs(p.x) - .62 + (.58 - p.y) * -.35); lay(c, lerp(GROUND, SECOND, .5), in_(foot)); lay(c, INK, in_(length(float2(abs(p.x) - .42, p.y - .60)) - .035)); lay(c, INK, in_(length(float2(abs(p.x) - 1.04, abs(p.y) - .62)) - .022));
+        // A row of lamps below it.
+        float m = (p.x + .9) / .075, lit = level((uint)clamp(m, 0, 23)); float lamp = max(abs(frac(m) - .5) * .075 - .026, abs(p.y - .84) - .020); lay(c, lerp(lerp(SECOND, GROUND, .5), m > 18 ? PALE : SPARK, saturate(lit * 1.3)), in_(lamp) * step(abs(p.x), .9)); return float4(any_(tame(c.rgb), p.x * .2 + p.y * .3), c.a);
+    }
+    float2 r_ = float2(view.z - .30, .70), v = float2(abs(q.p.x) - r_.x, q.p.y - r_.y); float tape = q.p.y - .962 - .010 * sin(q.p.x * 9 + q.t * 3) * low.x, over_ = abs(q.p.x) < r_.x ? 1 : 0; float lv = level((uint)(abs(q.p.x) / view.z * 23));
+    lay(c, lerp(MAIN, SPARK, lv), in_(max(max(abs(frac(q.p.x * 14) - .5) / 14 - .024, tape), .945 - .16 * lv - q.p.y)) * over_ * .9); lay(c, PALE, in_(abs(tape) - .005) * over_); reel(v, .24, .235 + .020 * hit.x, t * sign(q.p.x), c); glow(c, SPARK, .35 * exp(-max(length(v) - .24, 0) * 9) * low.x); return c;
+}
+// A glass ball full of lightning. The fingers of the bass are on it.
+float4 plasma(At q)
+{
+    float2 mid = float2(0, lerp(1.05, 0, q.full)), v = q.p - mid; float R = lerp(.62, .84, q.full) * (1 + .03 * hit.x), r = length(v) / R, t = q.t; float3 col = deep_(q, 0) * .80 + SPARK * dust(q.p, t) * .5; float3 light = 0; float halo = exp(-max(r - 1, 0) * 3.4);
+    [branch] if (r < 1.02)
+    {
+        float2 n = v / max(length(v), 1e-4); float a = atan2(n.y, n.x); col = lerp(lerp(MAIN, SECOND, .5), GROUND, saturate(1.15 - r * r * .75)); float cloud = noise(n * 2.2 + r * 2 - t * .25) * noise(v * 5 + t * .3); col += MAIN * cloud * .75 * (.5 + low.x);
+        [loop] for (int k = 0; k < 9; k++)
+        {
+            float4 h = hash4(float2(k, 7)); float at_ = k * .698 + 1.1 * sin(t * (.21 + .16 * h.x) + h.y * 9) + .6 * sin(t * .37 + k * 2.1), on = .35 + .95 * band((uint)k % 5) + .55 * hit.x; float bend_ = (noise(float2(r * 4.2 - t * 1.7, k * 9.1)) - .5) * 1.0 * r + (noise(float2(r * 13 - t * 4.5, k * 5.7)) - .5) * .34 * r + (noise(float2(r * 34 - t * 8, k * 3.3)) - .5) * .10;
+            float d = a - at_ - bend_; d = abs(frac(d / TAU + .5) - .5) * TAU * max(r, .10) * R; float w = .0055 * (1.4 - .6 * r) * on, s = pow(w / (d + w), 1.25) * smoothstep(1.0, .93, r); light += (lerp(SPARK, PALE, saturate(s * 1.5)) * s * 1.6 + lerp(MAIN, SPARK, h.z) * exp(-d * 15) * .30 * on) * smoothstep(.05, .14, r); light += PALE * exp(-d * 24) * exp(-abs(r - .97) * 34) * 1.1 * on;
+        }
+        float core = exp(-sq(r / .13) * .8); light += lerp(SPARK, PALE, core) * (core * 1.6 + .5 * exp(-r * 6)) * (.7 + .5 * low.x); col += light; float rim_ = pow(saturate(r), 7); col = lerp(col, lerp(MAIN, PALE, .6), rim_ * .55 * smoothstep(1.02, .99, r)); float2 g = v / R - float2(-.42, -.52); col += PALE * exp(-dot(g, g) * 16) * .45 + PALE * smoothstep(.93, .96, r) * smoothstep(1, .97, r) * step(.2, -n.y * .7 - n.x * .5) * .45;
+    }
+    else { col += lerp(MAIN, SPARK, .5) * halo * (.35 + .75 * low.x + .55 * hit.x); float ring_ = frac(r * 1.6 - t * .4); col += SPARK * pow(ring_, 9) * halo * .8 * (.3 + hit.x); }
+    return whole(q, col, r * .35 + atan2(v.y, v.x) / TAU * 2);
+}
+// Faster than its own light: everything turns into lines.
+float4 warp(At q)
+{
+    float2 v = q.p + .10 * float2(sin(q.t * .31), cos(q.t * .27)) * q.full; float r = length(v) + .001, a = atan2(v.y, v.x) / TAU, deep = q.full > .5 ? log(r) : -q.d * 2.2 + .3, t = q.t; float2 n = v / r; float3 col = lerp(lerp(GROUND, SECOND, .55), MAIN, saturate(.75 * noise(n * 1.8 + float2(deep * 1.1 - t * .5, 3))));
+    float fog = noise(n * 3.1 + float2(-t * .9 + deep * 2, 7)) * noise(n * 5.7 + float2(t * .4 - deep * 1.4, 1)); col = lerp(col, lerp(SPARK, MAIN, .35), saturate(fog * 1.9) * (.45 + .5 * low.x)) * lerp(.50, 1.15, saturate(r)); float3 light = 0; float twist = .035 * sin(t * .23) * deep;
+    [unroll] for (int k = 0; k < 4; k++)
+    {
+        float N = 34 + 23 * k, x = (a + twist * (k & 1 ? 1 : -1) + .5) * N, i = floor(x); float4 h = hash4(float2(fmod(i + N, N), k * 17 + 2)); float go_ = frac(deep * (.26 + .07 * k) - t * (.50 + .45 * h.x) + h.y * 9), long = .35 + .45 * hit.x + .3 * low.x, on = band((uint)(h.z * 5)); float across = abs(frac(x) - .5 - (h.w - .5) * .5) * r / N * TAU, thin = (.0016 + .0065 * go_) * (.6 + .8 * on) * lerp(.4, 1, saturate(r)) + px() * .35;
+        float s = smoothstep(thin * 1.8, thin * .3, across) * smoothstep(1 - long, 1, go_) * smoothstep(1, .97, go_) * step(.28, h.z); float3 tint_ = h.x < .3 ? PALE : h.x < .68 ? SPARK : lerp(MAIN, PALE, .4); light += tint_ * s * (.75 + 1.2 * on) + tint_ * exp(-across * 60) * pow(go_, 5) * .16 * on;
+    }
+    [unroll] for (int j = 0; j < 4; j++) { float age = ring[j].z; [branch] if (age > 1.2) continue; float w = (q.full > .5 ? r : 1 - q.d * 1.6) - age * 2.1 * (q.full > .5 ? 1 : .5); light += lerp(SPARK, PALE, .4) * exp(-abs(w) * 11) * sq(saturate(1 - age / 1.2)) * ring[j].w * 1.15; }
+    float core = exp(-r * (5.2 - 1.6 * hit.x - low.x)) * q.full; light += lerp(SPARK, PALE, saturate(core * 1.6)) * core * 1.9; return whole(q, col + light, deep * .24 + a * 2 - t * .04);
+}
+// A giant with rings, as on the covers of paperbacks about the year 2000.
+float4 planet(At q)
+{
+    float2 mid = lerp(float2(view.z - .50, .72), float2(.42, -.02), q.full), v = q.p - mid; float R = lerp(.36, .60, q.full) * (1 + .014 * hit.x), r = length(v) / R, w = px() / R, t = q.t; float3 col = lerp(lerp(MAIN, SECOND, saturate(.75 + .55 * -q.p.y)), GROUND, saturate(.15 - q.p.y * .55)); float neb = noise(q.p * 1.2 + t * .03) * noise(q.p * 2.7 - t * .04 + 5); col += lerp(MAIN, SPARK, .4) * neb * (.55 + .6 * low.x);
+    [unroll] for (int k = 0; k < 2; k++) { float2 g = q.p * (9 + 8 * k) + t * .02 * (k + 1); float4 h = hash4(floor(g) + k * 9); float d = length(frac(g) - .5 - (h.xy - .5) * .7); col += PALE * step(.70, h.z) * exp(-d * d * 260) * (.35 + .9 * sq(sin(time.y * (.4 + h.w) + h.x * 30)) + hit.x * h.y); }
+    // Great circles in the sky, spreading with the beat.
+    float circles = frac(r * 1.15 - t * .16); col += SPARK * pow(circles, 14) * exp(-max(r - 1, 0) * .75) * (.18 + .55 * low.x);
+    float lean = -.36; float2 u = turn(v, lean) / R; float ry = u.y / .27, rr = length(float2(u.x, ry)); float band_ = smoothstep(1.32, 1.36, rr) * smoothstep(2.25, 2.21, rr), l = level((uint)saturate((rr - 1.34) / .9 * 1.0 * .96) * 0 + (uint)(saturate((rr - 1.34) / .9) * 23)); float groove = .55 + .45 * sin(rr * 46) * sin(rr * 17 + 2); float3 ring_ = lerp(lerp(SECOND, MAIN, groove), PALE, .25 + .55 * l) + SPARK * l * .45; float gap = smoothstep(.02, .035, abs(rr - 1.86)); float opaque = band_ * gap * (.55 + .4 * groove); float shade_ = 1 - .78 * smoothstep(1.12, .72, abs(u.x * .52 + ry * .854)) * smoothstep(.0, .6, u.x * .854 - ry * .52); // The planet's shadow lies on them, away from the light.
+    if (u.y < 0) col = lerp(col, ring_ * shade_ * .85, opaque);
+    [branch] if (r < 1 + w)
+    {
+        float z = sqrt(saturate(1 - r * r)); float3 n = float3(v / R, z); float2 e = turn(v / R, lean); float lat = asin(clamp(e.y, -1, 1)), lon = atan2(e.x, z + .0001); float flow_ = noise(float2(lon * 1.7 + t * .22, lat * 7)) - .5, flow2 = noise(float2(lon * 4 + t * .4, lat * 19 + flow_ * 3)) - .5, s = sin(lat * 13 + flow_ * 2.4 + flow2 * .9); float3 gas = lerp(lerp(MAIN, SPARK, .35 + .35 * flow2), lerp(PALE, MAIN, .25), smoothstep(-.35, .55, s)); gas = lerp(gas, SECOND, smoothstep(.55, .95, -s) * .8); float2 eye = float2(lon - .35, (lat - .38) * 2.1); gas = lerp(gas, SPARK, smoothstep(.30, .22, length(eye)) * .85); gas = lerp(gas, PALE, smoothstep(.035, .0, abs(length(eye) - .27)) * .6);
+        float lit = saturate(dot(n, normalize(float3(-.72, -.48, .50)))); gas *= .10 + 1.12 * pow(lit, .8); gas += SPARK * pow(1 - z, 3) * (.25 + .8 * lit + .4 * low.x); float2 sh = turn(v / R, lean); gas *= 1 - .45 * smoothstep(.07, .02, abs(sh.y + .30 * z * .27 / .27 - .18)) * step(.1, z); col = lerp(col, gas, smoothstep(1 + w, 1 - w, r));
+    }
+    col += lerp(SPARK, PALE, .3) * exp(-max(r - 1, 0) * 8) * step(1, r) * (.28 + .45 * low.x) * saturate(.6 - v.x * .6); if (u.y >= 0) col = lerp(col, ring_ * shade_, opaque);
+    // Its moon.
+    float2 m = v - R * float2(cos(t * .13 + 2.4) * 2.05, sin(t * .13 + 2.4) * .95); float ml = length(m) / (R * .15); col = lerp(col, lerp(GROUND, PALE, saturate(dot(m / (R * .15), float2(-.7, -.5)) * .7 + .45)), smoothstep(1 + w * 6, 1 - w * 6, ml)); return whole(q, col, r * .22 + v.y * .2);
+}
+// Two strands around each other, and what holds them together.
+float4 helix(At q)
+{
+    float mid = lerp(.76, 0, q.full), A = lerp(.15, .52, q.full), t = q.t * .62; float2 p = q.p; p.y -= mid + .05 * sin(p.x * 1.3 + t * .4); p = lerp(p, turn(p, -.16), q.full); float3 col = deep_(q, .08); float3 light = 0; float2 far = q.p * .8 + float2(-t * .05, 0); float back = 0; [unroll] for (int b = 0; b < 2; b++) { float y = sin(far.x * 5 + t * .3 + b * 3.14159) * .55, l = abs(far.y - y); back += exp(-l * 16); } col += lerp(MAIN, SPARK, .3) * back * .20 * (.4 + low.x) + SPARK * dust(q.p, q.t) * .6;
+    float k_ = lerp(4.4, 3.1, q.full), ph = p.x * k_ + t, s1, c1; sincos(ph, s1, c1); float a = A * (1 + .10 * low.x), slope = sqrt(1 + sq(a * k_ * c1));
+    // Whatever is behind comes first.
+    [unroll] for (int over_ = 0; over_ < 2; over_++)
+    {
+        float sgn = (c1 > 0) == (over_ == 1) ? 1 : -1, y = sgn * s1 * a, z = sgn * c1, thick = lerp(.030, .076, q.full) * (1 + .32 * z) * (1 + .3 * hit.x), d = abs(p.y - y) / slope / thick, w = px() / thick; float3 tint_ = sgn > 0 ? lerp(MAIN, SPARK, .25) : lerp(SPARK, SECOND, .25); float h = sqrt(saturate(1 - d * d)), lit = saturate(.30 + .60 * h + .35 * (p.y < y ? 1 - h : -(1 - h))); float3 body = tint_ * (.35 + .85 * lit) * (.62 + .38 * (z * .5 + .5)); body += PALE * pow(saturate(h * (p.y < y ? 1 : .2) + .12), 9) * .75; float run = frac(p.x * .35 * sgn - q.t * .30); body += PALE * exp(-sq((run - .5) * 9)) * (.3 + .7 * hit.x) * h;
+        col += tint_ * exp(-d * thick * 8) * .42 * (.35 + .9 * low.x); col = lerp(col, body, smoothstep(1 + w, 1 - w, d));
+        [branch] if (over_ == 0)
+        {
+            float N = lerp(5.5, 4.2, q.full), x = p.x * N + t * N / k_ * 0, i = floor(x), at_ = (i + .5) / N, sa, ca; sincos(at_ * k_ + t, sa, ca); float2 v = p - float2(at_, 0); float len = abs(sa) * a, on = level((uint)(hash(float2(i, 3)) * 24)), wide = lerp(.0085, .020, q.full) * (.7 + .6 * on); float rung = max(abs(v.x) - wide, abs(v.y) - len); float3 bar_ = lerp(v.y * sign(sa) > 0 ? lerp(MAIN, PALE, .45) : lerp(SPARK, PALE, .35), PALE, .3 * on) * (.55 + .7 * on); col += lerp(SPARK, PALE, .3) * exp(-max(rung, 0) * 26) * sq(on) * .75; col = lerp(col, bar_, in_(rung) * .95); float ball = length(float2(v.x, abs(v.y) - len)) - wide * 2.0; col = lerp(col, PALE, in_(ball));
+        }
+    }
+    return whole(q, col, p.x * .22 + p.y * .3);
+}
+// What it looks like very close: everything has walls, and everything lives.
+float4 cells(At q)
+{
+    float2 p = q.p * 2.5 + float2(q.t * .06, 0); p += .16 * sin(p.yx * 1.9 + q.t * .35); float2 n = floor(p), f = frac(p), v0 = 0, id = 0; float m = 9; [loop] for (int j = 0; j < 9; j++) { float2 g = float2(j % 3, j / 3) - 1; float4 h = hash4(n + g); float2 v = g + .5 + .38 * sin(q.t * (.25 + .3 * h.z) + h.xy * TAU) - f; float d = dot(v, v); if (d < m) { m = d; v0 = v; id = g; } }
+    float e = 9; [loop] for (int k = 0; k < 9; k++) { float2 g = id + float2(k % 3, k / 3) - 1; float4 h = hash4(n + g); float2 v = g + .5 + .38 * sin(q.t * (.25 + .3 * h.z) + h.xy * TAU) - f, w = v - v0; float l = dot(w, w); if (l > 1e-4) { float d = dot(.5 * (v + v0), w / sqrt(l)); e = -log(exp(-e * 22) + exp(-d * 22)) / 22; } }
+    float4 r = hash4(n + id); float on = level((uint)(r.x * 24)), c_ = sqrt(m), swell = smoothstep(.02, .30, e); float3 tint_ = r.y < .30 ? SPARK : r.y < .72 ? MAIN : lerp(MAIN, PALE, .5); float3 col = lerp(lerp(GROUND, SECOND, .65), tint_, .28 + .62 * swell * (.45 + .75 * on)); float2 nrm = -v0 / max(c_, .01) * (1 - swell); float lit = saturate(dot(normalize(float3(nrm, .75)), normalize(float3(-.55, -.65, .65)))); col *= .52 + .72 * lit; col += PALE * pow(lit, 16) * .75;
+    float wall = 1 - smoothstep(.018, .070, e); col = lerp(col, lerp(SECOND, GROUND, .3), wall * .85); col += lerp(SPARK, PALE, .4) * exp(-sq((e - .085) * 34)) * (.28 + .75 * on); float core = .10 + .07 * on + .03 * hit.x; col = lerp(col, lerp(PALE, SPARK, .35), smoothstep(core + .03, core - .02, c_) * .92); col += SPARK * exp(-max(c_ - core, 0) * 8) * (.20 + .8 * on); col = lerp(col, SECOND, smoothstep(core * .45, core * .35, length(v0 + core * .2)) * .8); return whole(q, col, r.z * .5 + e * .3);
+}
 #define FLAT_OUT [branch] if (q.full < .01) return 0;
 float3 look_(float2 p, float lean, float yaw) { float3 d = normalize(float3(p.x, -p.y, 1.55)); d.xy = turn(d.xy, lean); d.xz = turn(d.xz, yaw); return d; }
 float3 evening(float3 d) { float u = saturate(d.y * 1.5 + .02); float3 c = lerp(lerp(PALE, MAIN, smoothstep(0, .55, u)), SECOND, .75 * smoothstep(.45, 1.1, u)); float s = dot(d, normalize(float3(0, .17, 1))); return c + SPARK * .55 * pow(saturate(s), 14) * (.6 + .8 * low.x) + PALE * smoothstep(.976, .981, s); }
@@ -1716,11 +2065,124 @@ float4 shaft(At q)
     const float2 e = float2(.0016 * z + .0006, 0); float3 n = normalize(float3(shaft_(p + e.xyy, a).x, shaft_(p + e.yxy, a).x, shaft_(p + e.yyx, a).x) - m.x + 1e-7); float open = 1 - used / 48, r = length(p.xy), lit = saturate(dot(n, normalize(float3(-p.xy, -.9)))) * .8 + .2, w = saturate((1.75 - r) * 1.5);
     float3 col = lerp(lerp(GROUND, lerp(SECOND, MAIN, .25 + .75 * lit), .35 + .65 * lit), PALE, .55 * w * w * lit) * (.12 + 1.0 * open * open); col = lerp(col, sky(reflect(d, n)), .18); float front = exp(-sq((frac((p.z - t * 2.6) / 5.5) - .5) * 7)), seam = smoothstep(.055 + .02 * z, .015, abs(frac(r * 5) - .5)) * smoothstep(1.72, 1.5, r); col += lerp(SPARK, PALE, .35) * (seam * 1.1 * sq(level((uint)(abs(p.z) * 5) % 24)) + smoothstep(.22, .02, w) * (.18 * low.x + .55 * front * (.4 + hit.x))); col += SPARK * front * .16 * (.3 + low.x + hit.x);
     col = lerp(lerp(PALE, SPARK, .45), col, exp(-z * z * .016)) + SPARK * halo * (.4 + low.x); return float4(any_(tame(col), p.z * .11 + r * .20), 1) * q.full;
-}// ---- From one to the next ----
+}
+// Gate after gate of light, each turned a little further.
+float4 gates(At q)
+{
+    FLAT_OUT float t = q.t * 1.15, at_ = frac(t), n0 = floor(t); float2 p = q.p; float a0 = atan2(p.y, p.x), r = length(p) + .001; float3 col = lerp(lerp(MAIN, SECOND, saturate(.25 + r * .6)), GROUND, .30) * (.55 + .30 * low.x); float fog = noise(float2(a0 * 0 + q.n.x * 2 + q.n.y, log(r) * 1.6 - t * .35)) ; col += lerp(MAIN, SPARK, .35) * fog * fog * .55; float3 light = 0; float shut = 1;
+    [loop] for (int i = 0; i < 13; i++)
+    {
+        float z = (i + 1 - at_) * .74 + .10, n = n0 + i, turn_ = .34 * sin(n * .21) + n * .105 + .15 * sin(q.t * .2); float2 bend_ = float2(sin((t + z) * .37) - sin(t * .37), cos((t + z) * .29) - cos(t * .29)) * .42; float2 v = turn(p * z / 1.05 - bend_, turn_); uint kind = (uint)abs(fmod(n, 4)); float l = level((uint)abs(fmod(n * 5, 24))), size = 1.0 + .10 * l;
+        float2 e = abs(v) - size + .16; float d = kind == 3 ? (abs(v.x) * .866 + abs(v.y) * .5 > abs(v.y) ? abs(v.x) * .866 + abs(v.y) * .5 : abs(v.y)) - size * .98 : length(max(e, 0)) + min(max(e.x, e.y), 0) - .16; float beat_ = exp(-sq((frac((n - q.t * 3.1) / 7) - .5) * 5)), near = smoothstep(.10, .55, z), far = exp(-z * .20) * near; float w = .020 + .012 * l; float line_ = abs(abs(d) - .045) - w * .35, aa = px() * z;
+        float3 tint_ = kind == 0 ? SPARK : kind == 1 ? lerp(MAIN, PALE, .35) : kind == 2 ? PALE : lerp(SPARK, MAIN, .5); float on = .38 + .85 * l + 1.0 * beat_ * (.35 + hit.x); light += tint_ * (smoothstep(aa, -aa, line_) * 1.15 + .42 * exp(-max(line_, 0) * 15) + .10 * exp(-max(line_, 0) * 3.6)) * on * far * shut;
+        // The frame itself hides a little of what is behind, and its wall catches the light.
+        float frame = smoothstep(.10 + aa, .10 - aa, abs(d)); shut *= 1 - .45 * frame * near; light += tint_ * step(0, d) * exp(-d * 2.6) * .07 * on * far;
+    }
+    float core = exp(-r * (5.0 - 1.5 * hit.x - low.x)); col = col + light + lerp(SPARK, PALE, .5) * core * 1.1; return float4(any_(tame(col), log(r) * .3 - t * .06), 1) * q.full;
+}
+// Balls of mirror and the rods between them, on and on in every direction.
+float2 net(float3 p, float R) { float3 g = abs(frac(p * .5 + .5) * 2 - 1); float ball = length(g) - R; float3 s = g * g; float rod = sqrt(min(s.x + s.y, min(s.y + s.z, s.z + s.x))) - .075; return ball < rod ? float2(ball, 1) : float2(rod, 0); }
+float4 lattice(At q)
+{
+    FLAT_OUT float t = q.t * .52, R = .34 + .07 * low.x + .04 * hit.x; float3 o = float3(1 + .30 * sin(t * .7), 1 + .30 * cos(t * .55), t * 1.7), d = look_(q.p * 1.1, t * .20, .42 * sin(t * .31)); d.yz = turn(d.yz, .30 * sin(t * .23)); float z = .25, halo = 0; float2 m = 1; float3 p = o;
+    [loop] for (int i = 0; i < 52; i++) { p = o + d * z; m = net(p, R); if (m.x < .0018 * z || z > 17) break; halo += .010 * exp(-m.x * 9); z += m.x * .95; }
+    const float2 e = float2(.0012 * z + .0006, 0); float3 n = normalize(float3(net(p + e.xyy, R).x, net(p + e.yxy, R).x, net(p + e.yyx, R).x) - m.x + 1e-6), w = reflect(d, n); float3 id = floor(p * .5 + .5); float4 r = hash4(id.xy + id.z * 7); float l = level((uint)(r.x * 24)), lit = saturate(dot(n, normalize(float3(-.4, .75, -.5)))) * .75 + .25; float edge = pow(1 - saturate(-dot(n, d)), 3);
+    // A ball mirrors its neighbours: one more look, only a short one.
+    float3 col; [branch] if (m.y > .5) { float s = .12; float2 m2 = 1; [loop] for (int k = 0; k < 12; k++) { m2 = net(p + w * s, R); if (m2.x < .01 || s > 5) break; s += m2.x; } float3 seen = m2.x < .01 ? lerp(SECOND, MAIN, .5 + .4 * w.y) * (m2.y > .5 ? 1.05 : .75) : sky(w); col = lerp(seen, r.y < .35 ? SPARK : MAIN, .22 + .20 * r.z) * (.62 + .5 * lit); col += (r.y < .5 ? SPARK : PALE) * sq(l) * (.30 + .75 * hit.x) + PALE * edge * .45 + PALE * pow(saturate(dot(w, normalize(float3(-.4, .75, -.5)))), 30); }
+    else { float run = frac((p.x + p.y + p.z) * .25 - q.t * .45); col = lerp(SECOND, MAIN, lit) * (.45 + .6 * lit) + lerp(SPARK, PALE, .4) * exp(-sq((run - .5) * 10)) * (.35 + 1.1 * low.x + .5 * hit.x); }
+    float3 far = lerp(lerp(PALE, SPARK, .35), MAIN, saturate(.35 - d.y * .9)); col = lerp(far, col, exp(-z * z * .010)) + SPARK * halo * (.5 + low.x); return float4(any_(tame(col), r.w * .3 + z * .05), 1) * q.full;
+}
+// One surface without an edge parts all of space in two halves, and we are in one of them.
+// Where we fly there is room for us.
+float2 way_(float z) { return float2(.785 + .45 * sin(z * .23), 1.57 + .40 * sin(z * .31 + 1)); }
+float gyr(float3 p, float thick) { return max((abs(dot(sin(p), cos(p.yzx))) - thick) * .52, .62 - length(p.xy - way_(p.z))); }
+float4 gyroid(At q)
+{
+    FLAT_OUT float t = q.t * .74, thick = .13 + .10 * low.x; float3 o = float3(way_(t * 2.0), t * 2.0), d = look_(q.p * 1.25, t * .16, .30 * sin(t * .27)); d.yz = turn(d.yz, .22 * sin(t * .33)); float z = .3, used = 0, halo = 0, m = 1; float3 p = o;
+    [loop] for (int i = 0; i < 50; i++) { p = o + d * z; float fine = .030 * sin(p.x * 9) * sin(p.y * 9) * sin(p.z * 9); m = gyr(p, thick) + fine * .5; if (m < .002 * z || z > 16) break; halo += .012 * exp(-m * 10); z += m; used += 1; }
+    const float2 e = float2(.004 + .001 * z, 0); float3 n = normalize(float3(gyr(p + e.xyy, thick), gyr(p + e.yxy, thick), gyr(p + e.yyx, thick)) - gyr(p, thick) + 1e-6); n = normalize(n + .16 * cos(p * 9) * sin(p.yzx * 9)); float open = 1 - used / 50, lit = saturate(dot(n, normalize(float3(-.4, .7, -.55)))) * .8 + .2, side = dot(sin(p), cos(p.yzx)) > 0 ? 1 : 0; float edge = pow(1 - saturate(-dot(n, d)), 3);
+    float3 skin = lerp(lerp(SECOND, MAIN, lit), lerp(MAIN, SPARK, .55 + .4 * lit), side); float3 col = skin * (.28 + .95 * lit) * (.35 + .75 * open); col = lerp(col, sky(reflect(d, n)), .24 + .3 * edge); float veins = abs(frac(dot(p, float3(.35, .5, .4)) * 2.0) - .5); uint part = (uint)abs(floor(dot(p, float3(.35, .5, .4)) * 2.0)) % 24; col += lerp(SPARK, PALE, .45) * smoothstep(.085 + .01 * z, .03, veins) * sq(level(part)) * 1.15;
+    float front = exp(-sq((frac((z - q.t * 2.6) / 8) - .5) * 7)); col += lerp(SPARK, PALE, .3) * front * (.12 + .45 * low.x + .55 * hit.x) * (.35 + .65 * lit) + PALE * edge * .30; col = lerp(lerp(PALE, SPARK, .4), col, exp(-z * z * .014)) + SPARK * halo * (.45 + low.x); return float4(any_(tame(col), dot(p, .055) + side * .33), 1) * q.full;
+}
+// Over a field of columns that rise and fall as the song does, wave after wave, out from the middle.
+float4 blocks(At q)
+{
+    FLAT_OUT float t = q.t * .80; float3 o = float3(3.0 * sin(t * .17), 5.4 + .8 * sin(t * .21), t * 2.2), d = look_(q.p, .16 * sin(t * .19), .30 * sin(t * .13)); d.yz = turn(d.yz, .60 + .10 * sin(t * .27)); float3 bg = evening(float3(d.x, abs(d.y), d.z)); float3 col = bg, n = 0, p = 0; bool on = false; float z = 0, tall = 0, lv = 0; float2 id = 0; float halo = 0;
+    // Nothing is higher than this.
+    const float most = 2.9; float skip_ = d.y < 0 ? max((o.y - most) / -d.y, 0) : 0; float3 s0 = o + d * skip_; float2 cell = floor(s0.xz), s = d.xz >= 0 ? 1 : -1, inv = 1 / (abs(d.xz) + 1e-5), next = (d.xz >= 0 ? cell + 1 - s0.xz : s0.xz - cell) * inv + skip_; float ground_ = d.y < 0 ? o.y / -d.y : 0;
+    [branch] if (d.y < -.01) [loop] for (int i = 0; i < 44; i++)
+    {
+        float4 r = hash4(cell + 90); float2 v = cell + .5 - float2(0, o.z + 7); float far = length(v); lv = level((uint)min(far * 1.35 + r.x * 3, 23)); tall = .10 + 2.5 * lv * (.25 + .75 * r.y * r.y) + 1.05 * exp(-sq((frac(far * .055 - time.y * .30) - .5) * 9)) * (.4 + .6 * low.x) * step(.0, far); tall = min(tall, most - .02);
+        float3 c = float3(cell.x + .5, tall * .5, cell.y + .5), h = float3(.43, tall * .5, .43), k = 1 / (d + 1e-5), a = (c - o) * k, b = h * abs(k), lo = a - b, hi = a + b; float in_z = max(lo.x, max(lo.y, lo.z)), out_z = min(hi.x, min(hi.y, hi.z)); if (in_z < out_z && out_z > 0) { on = true; z = max(in_z, 0); p = o + d * z; n = lo.x > lo.y && lo.x > lo.z ? float3(-sign(d.x), 0, 0) : lo.y > lo.z ? float3(0, 1, 0) : float3(0, 0, -sign(d.z)); id = cell; break; }
+        if (min(next.x, next.y) > min(ground_, 34)) break; halo += .012 * lv; if (next.x < next.y) { cell.x += s.x; next.x += inv.x; } else { cell.y += s.y; next.y += inv.y; }
+    }
+    [branch] if (on)
+    {
+        float4 r = hash4(id + 90); float up = saturate(p.y / max(tall, .01)); float3 tint_ = r.z < .22 ? SPARK : lerp(MAIN, SECOND, r.w * .7); float2 u = abs(p.xz - id - .5) / .43; float rim_ = n.y > .5 ? smoothstep(.80, .90, max(u.x, u.y)) : smoothstep(.085, .03, tall - p.y); [flatten] if (n.y > .5) col = lerp(tint_, PALE, .22 + .55 * lv) * (.72 + .55 * lv); else col = tint_ * (abs(n.x) > .5 ? .62 : .42) * (.22 + .85 * up * up); col = lerp(col, sky(reflect(d, n)), n.y > .5 ? .18 : .14); col += lerp(SPARK, PALE, .35) * rim_ * (.35 + 1.25 * lv + .5 * hit.x); col = lerp(bg, col, exp(-z * z * .0019));
+    }
+    else if (d.y < -.01) { z = ground_; col = lerp(bg, lerp(GROUND, SECOND, .5) + SPARK * halo * .4, exp(-z * z * .0019)); }
+    return float4(any_(tame(col + SPARK * halo * .22), length(id - float2(0, o.z + 7)) * .035 * (on ? 1 : 0) + .1), 1) * q.full;
+}
+// A knot of chrome that never comes undone.
+float knot_(float3 p, float thin) { float a = atan2(p.z, p.x), r = length(p.xz) - 1.0; float2 v = turn(float2(r, p.y), a * 1.5); v.x = abs(v.x) - .40; v = turn(v, -a * 1.5 * 3); float2 e = abs(v) - thin; return (length(max(e, 0)) + min(max(e.x, e.y), 0) - .055) * .74; }
+float4 knot(At q)
+{
+    FLAT_OUT float t = q.t * .5, thin = .085 + .035 * low.x + .02 * hit.x; float3 o = float3(0, 0, -4.1), d = normalize(float3(q.p.x, -q.p.y, 2.05)); float tilt = .85 + .55 * sin(t * .31), yaw = t * .55; float3 light_ = normalize(float3(-.5, .8, -.55)); float2 g = turn(q.p, .5) * 3.0 + float2(0, q.t * .10); float r2 = length(q.p); float3 back = lerp(lerp(PALE, MAIN, saturate(.10 + r2 * .95)), SECOND, saturate(r2 * .95 - .55)); float stripes = smoothstep(.02 + px() * 3, .0, abs(frac(g.y) - .5) - .16 * level((uint)(abs(floor(g.y)) * 3) % 24)); back = lerp(back, lerp(MAIN, SPARK, .55), stripes * .26); back += PALE * .32 * exp(-sq((frac(r2 * .8 - q.t * .30) - .5) * 9)) * (.3 + hit.x);
+    o.yz = turn(o.yz, tilt); d.yz = turn(d.yz, tilt); light_.yz = turn(light_.yz, tilt); o.xz = turn(o.xz, yaw); d.xz = turn(d.xz, yaw); light_.xz = turn(light_.xz, yaw); float side = dot(o, d), ball = side * side - dot(o, o) + 2.6, halo = 0; float3 col = back;
+    [branch] if (ball > 0)
+    {
+        float z = -side - sqrt(ball), end = -side + sqrt(ball), m = 1; float3 p = o; bool on = false; [loop] for (int i = 0; i < 50; i++) { p = o + d * z; m = knot_(p, thin); if (m < .0012 * z) { on = true; break; } halo += .016 * exp(-m * 12); z += m; if (z > end) break; }
+        [branch] if (on) { const float2 e = float2(.0022, 0); float3 n = normalize(float3(knot_(p + e.xyy, thin), knot_(p + e.yxy, thin), knot_(p + e.yyx, thin)) - m + 1e-7), w = reflect(d, n); float lit = saturate(dot(n, light_)), edge = pow(1 - saturate(-dot(n, d)), 3), s = .08, dark = 1; [loop] for (int k = 0; k < 8; k++) { float h = knot_(p + w * s, thin); dark = min(dark, saturate(h / s * 3)); s += max(h, .04); if (s > 1.6) break; } float a = atan2(p.z, p.x) / TAU, run = frac(a * 2 - q.t * .30); col = lerp(sky(float3(w.x, w.y * .8 + .2 * w.z, w.z)), lerp(MAIN, SPARK, .5 + .5 * sin(a * TAU + t)), .30) * (.35 + .65 * dark) * (.62 + .60 * lit); col += PALE * (pow(saturate(dot(w, light_)), 40) * 1.2 + edge * .5) + lerp(SPARK, PALE, .35) * exp(-sq((run - .5) * 8)) * (.30 + .7 * low.x + .6 * hit.x); }
+    }
+    return float4(any_(tame(col + SPARK * halo * (.30 + .6 * low.x)), r2 * .4 + (q.p.x + q.p.y) * .15), 1) * q.full;
+}
+// Through clouds of gas where stars are made. They light up from within.
+float4 nebula(At q)
+{
+    FLAT_OUT float t = q.t * .26, fly = frac(t); float3 col = lerp(GROUND, SECOND, .35 + .25 * q.p.y); float n0 = floor(t), clear_ = 1; float2 p = turn(q.p, .10 * sin(q.t * .11)); float3 light = 0;
+    [loop] for (int i = 0; i < 6; i++)
+    {
+        float z = max(6 - i - fly, .02), n = n0 + 6 - i, near = smoothstep(.05, 1.5, z), far = smoothstep(6, 4.4, z); float4 r = hash4(float2(n, 5)); float2 u = turn(p, r.x * TAU) * (.30 + .34 * z) + r.yz * 30; float a = noise(u * 1.25), b = noise(u * 2.7 + a * 2.6 + q.t * .05), c = noise(u * 7.1 + b * 2.4 - q.t * .07); float f = a * .55 + b * .33 + c * .12, dens = smoothstep(.46, .74, f) * near * far, on = .35 + 1.0 * band((uint)(r.w * 5));
+        // Bright where it is thin, dark in its folds, and hot at its heart.
+        float lit = saturate(.50 + (b - c) * 1.9), rim_ = exp(-sq((f - .53) * 17)); float3 gas = lerp(lerp(GROUND, SECOND, saturate(a * 1.4)), MAIN, saturate(b * 1.7 - .30)) * (.30 + 1.05 * lit); gas += lerp(MAIN, SPARK, c) * rim_ * (.35 + .60 * on) + lerp(SPARK, PALE, .5) * pow(saturate((f - .60) * 4), 2) * on * 1.5; col = lerp(col, gas, dens * .88);
+        float2 g = u * 4.2; float4 h = hash4(floor(g) + n); float l = length(frac(g) - .5 - (h.xy - .5) * .6) / (.30 + .34 * z); light = light * (1 - dens * .6) + step(.76, h.z) * near * far * lerp(PALE, SPARK, h.w) * (exp(-l * l * 800) * 1.5 + .15 * exp(-l * 13)) * (.5 + .9 * level((uint)(h.w * 24)));
+    }
+    float2 heart = .16 * float2(sin(q.t * .15), cos(q.t * .12)); float r = length(q.p - heart); light += lerp(SPARK, PALE, .5) * (exp(-r * (4.4 - 1.4 * hit.x)) * (.55 + .7 * low.x) + .35 * exp(-r * 1.6) * (.2 + hit.x)); float2 v = q.p - heart; light += PALE * (exp(-abs(v.y) * 90) * exp(-abs(v.x) * 2.2) + exp(-abs(v.x) * 90) * exp(-abs(v.y) * 3.2)) * .45 * (.3 + hit.x); return float4(any_(tame(col + light), r * .3 + (col.r - col.b) * .2), 1) * q.full;
+}
+// The heart of a machine that runs on sound: rings within rings, and none of them stands still.
+float4 core(At q)
+{
+    FLAT_OUT float t = q.t * .62; float3 o = float3(0, 0, -4.2), d = normalize(float3(q.p.x, -q.p.y, 1.9)); float r = length(q.p), a0 = atan2(q.p.y, q.p.x); float3 col = lerp(lerp(MAIN, SECOND, saturate(r * .85)), GROUND, saturate(r * .75 - .25)) * (.75 + .3 * low.x); float2 g = float2(a0 / TAU * 48, log(r + .02) * 7 - q.t * .35); float4 h = hash4(floor(g) * float2(1, 1) + 60); col += lerp(MAIN, SPARK, .3) * smoothstep(.46, .34, max(abs(frac(g.x) - .5), abs(frac(g.y) - .5))) * step(.55, h.x) * (.10 + .55 * sq(level((uint)(h.y * 24)))) * saturate(r * 1.4 - .3);
+    // The sun inside.
+    float R = .52 + .07 * low.x + .07 * hit.x, b = dot(o, d), c = dot(o, o) - R * R, disc = b * b - c, sun = disc > 0 ? -b - sqrt(disc) : 1e4, near = sqrt(max(dot(o, o) - b * b, 0)); float3 star = 0; [branch] if (disc > 0) { float3 p = (o + d * sun) / R; float2 u = float2(atan2(p.x, -p.z), p.y * 1.6) * 2.2; float f = noise(u + q.t * .4) * .6 + noise(u * 2.7 - q.t * .7) * .4; float edge = 1 - saturate(-dot(p, d)); star = lerp(lerp(SPARK, PALE, saturate(f * 1.7 - .25 + .5 * low.x)), PALE, saturate(.7 - edge * 1.5)) * (1.0 + .5 * hit.x) + SPARK * pow(edge, 2) * .8; }
+    float3 glow_ = lerp(SPARK, PALE, .35) * (.62 * exp(-max(near - R, 0) * 4.0) + .25 * exp(-max(near - R, 0) * 1.4)) * (.55 + .8 * low.x + .6 * hit.x); float rays = noise(float2(q.n.x * 5 + 9, q.n.y * 5 + q.t * .4)) * noise(float2(q.n.y * 11 - q.t * .3, q.n.x * 11)); glow_ += SPARK * rays * exp(-r * 1.1) * (.55 + 1.1 * hit.x);
+    // Six rings: what is behind the sun first.
+    float zs[7]; float3 cs[7]; float as[7]; [unroll] for (int i = 0; i < 6; i++)
+    {
+        float rr = .86 + .235 * i, w = .070 + .018 * (i % 3), s1, c1, s2, c2; sincos(t * (.55 + .13 * i) * (i & 1 ? 1 : -1) + i * 1.3, s1, c1); sincos(t * (.37 + .07 * i) + i * 2.1, s2, c2); float3 n = float3(s1 * c2, c1 * c2, s2), e1 = normalize(cross(n, float3(.31, .17, .93))), e2 = cross(n, e1); float k = -dot(o, n) / dot(d, n); float3 p = o + d * k; float l = length(p), y = (l - rr) / w, aa = px() * 2.3 / w / max(abs(dot(d, n)), .12); float a = atan2(dot(p, e2), dot(p, e1)) / TAU + t * .08 * (i & 1 ? 1 : -1), N = 24 + 12 * (i % 3), f = frac(a * N), id = floor(frac(a + 1) * N), on = level((uint)abs(id * 5 + i * 3) % 24);
+        float body = smoothstep(1 + aa, 1 - aa, abs(y)) * step(0, k), hole = smoothstep(.42 + aa * .2, .42 - aa * .2, abs(y)) * smoothstep(.18, .23, f) * smoothstep(.82, .77, f), lit = saturate(.45 + .6 * abs(dot(n, normalize(-p)))) , trim = smoothstep(.72, .86, abs(y)); float3 m = lerp(lerp(SECOND, MAIN, .55 + .4 * lit), sky(reflect(d, n * sign(-dot(d, n)))), .32) * (.55 + .6 * lit) + SPARK * .30 * exp(-(rr - R) * 1.8) * (.5 + low.x + hit.x); m = lerp(m, lerp(MAIN, PALE, .65), trim * .8); m = lerp(m, (i & 1 ? SPARK : PALE) * (.30 + 1.25 * on), hole); zs[i] = k; cs[i] = m; as[i] = body;
+    }
+    [loop] for (int j = 0; j < 6; j++) { int far = 0; float fz = -1; [loop] for (int k = 0; k < 6; k++) if (zs[k] > fz) { fz = zs[k]; far = k; } if (fz < sun && disc > 0) { col = star; disc = -1; } col = lerp(col, cs[far], as[far]); zs[far] = -2; } if (disc > 0) col = star;
+    return float4(any_(tame(col + glow_ * (r > .0 ? .75 : 1)), r * .5 + a0 / TAU * 1.0), 1) * q.full;
+}
+// Pyramids along a road of glass, under a sun that is far too large.
+float pyr(float3 p, float2 id, out float lv) { float4 r = hash4(id + 21); lv = level((uint)(r.x * 24)); float H = .95 + .85 * r.y + .30 * lv, w = .80 + .30 * r.z; float2 u = abs(p.xz); float s = H / w; return (max(u.x, u.y) * s + p.y - H) / sqrt(1 + s * s); }
+float4 pyramids(At q)
+{
+    FLAT_OUT float t = q.t * .85; float3 o = float3(.35 * sin(t * .21), .52 + .10 * sin(t * .3), t * 1.5), d = look_(q.p, .05 * sin(t * .17), .10 * sin(t * .13)); d.y += .07; float wet = d.y < 0 ? 1 : 0, ground_ = wet ? o.y / -d.y : 1e4; float u_ = saturate(abs(d.y) * 1.6); float3 col = lerp(lerp(PALE, MAIN, smoothstep(0, .45, u_)), SECOND, .85 * smoothstep(.35, 1, u_)); float3 v = float3(d.x, abs(d.y), d.z); float2 s_ = v.xy / v.z - float2(-o.x * .02, .34); float sun = length(s_); float cut = smoothstep(-.03, .03, frac(s_.y * 9 + q.t * .10) - .30 - saturate(.30 - s_.y) * .75); col = lerp(col, lerp(SPARK, PALE, saturate(.55 + s_.y * 1.3)), smoothstep(.40 + px(), .40 - px(), sun) * max(cut, step(.12, s_.y))); col += SPARK * exp(-max(sun - .40, 0) * 4) * (.22 + .45 * low.x + .25 * hit.x);
+    float z = .3, m = 1, lv = 0; float2 id = 0; float3 p = o; bool on = false; [loop] for (int i = 0; i < 46; i++) { p = o + d * z; p.y = abs(p.y); id = float2(p.x > 0 ? 1 : -1, floor(p.z / 2.6)); float x = abs(p.x) - 1.75, far = floor(max(x + 1.3, 0) / 2.6); id.x *= 1 + far; float3 u = float3(x - far * 2.6, p.y, (frac(p.z / 2.6) - .5) * 2.6); m = pyr(u, id, lv); if (m < .0016 * z) { on = true; break; } if (p.y > 2.3 && d.y * sign(o.y + d.y * z) > 0 || z > 26) break; z += min(m * .92, .9); }
+    [branch] if (on)
+    {
+        float x = abs(p.x) - 1.75, far = floor(max(x + 1.3, 0) / 2.6); float3 u = float3(x - far * 2.6, p.y, (frac(p.z / 2.6) - .5) * 2.6); bool front = abs(u.z) > abs(u.x); float4 r = hash4(id + 21); float H = .95 + .85 * r.y + .30 * lv, w = .80 + .30 * r.z, up = p.y / H, half_ = w * (1 - up), across = front ? u.x : u.z; float edge = half_ - abs(across), aa = .004 + .0024 * z; float3 body = front ? lerp(GROUND, SECOND, .70) : (u.x > 0) == (p.x > 0) ? SECOND * .55 : lerp(MAIN, SECOND, .30); float rows = abs(frac(up * 9 - q.t * .35) - .5); body = lerp(body, lerp(MAIN, PALE, .35), smoothstep(.16, .10, rows) * .28); body += lerp(SPARK, PALE, .25) * smoothstep(.10, .02, rows) * sq(level((uint)(up * 20))) * .95; float line_ = smoothstep(.018 + aa, .010, edge) + smoothstep(.018 + aa, .010, p.y); body = lerp(body, lerp(SPARK, PALE, .5), saturate(line_) * (.65 + .35 * hit.x)); body += SPARK * exp(-edge * 9) * .30 * (.4 + low.x); float tip = smoothstep(.80, .84, up); body = lerp(body, lerp(SPARK, PALE, .3 + .6 * lv) * (1 + .4 * hit.x), tip); col = lerp(col, body, exp(-z * z * .0042));
+    }
+    [branch] if (wet > .5) { float2 at_ = (o + d * ground_).xz; float2 g = abs(frac(at_ * float2(1.25, 1.25)) - .5); float line_ = smoothstep(.5 - .02 - .006 * ground_, .5, max(g.x, g.y)); float3 mirror = col; col = lerp(lerp(GROUND, SECOND, .6), mirror, .58 + .30 * pow(1 - saturate(-d.y), 5)); float wave = exp(-sq((frac(at_.y / 9 - q.t * .33) - .5) * 9)); col += lerp(MAIN, SPARK, .4) * line_ * (.40 + .5 * low.y + 1.0 * wave * (.4 + hit.x)) * exp(-ground_ * .13); }
+    return float4(any_(tame(col), p.z * .05 + q.p.y * .3), 1) * q.full;
+}
+// ---- From one to the next ----
 // Nothing here has an edge: what goes and what comes lie over each other for a good while, and most ways bend both of them
 // alike, so that one seems to turn into the other. What goes sets out unbent, what comes arrives unbent.
 // 0 fades, 1 melts, 2 opens from the middle, 3 slants across, 4 swirls, 5 rushes through, 6 clears like mist, 7 follows a
-// ripple, 8 lets the light come first, 9 drifts.
+// ripple, 8 lets the light come first, 9 drifts, 10 follows the arms of a spiral, 11 comes in waves.
 float2 moved(float2 at)
 {
     // In the bar it is the upper right corner of what will be on the screen, a good deal smaller.
@@ -1732,6 +2194,8 @@ float2 moved(float2 at)
     if (WAY == 5) return mid + (at - mid) / (1 + bent * (bent > 0 ? .42 : .20) * much);
     if (WAY == 7) { float far = length(p), ring_ = exp(-sq((far / length(float2(view.z, 1)) - COME * 1.7 + .35) * 4.5)); return at - p / (far + .45) * ring_ * .20 * much * unit; }
     if (WAY == 9) return at + float2(side * .42, .10) * bent * much * unit;
+    if (WAY == 10) { float far = length(p); return mid + turn(p, side * .55 * bent * exp(-far * .9)) * unit / (1 + bent * .16 * much); }
+    if (WAY == 11) return at + float2(0, sin(p.x * 2.3 + SEED * 6 + COME * 4)) * bent * .16 * much * unit;
     return at;
 }
 // How much of what comes is there at a place already, and how close to half that is.
@@ -1746,6 +2210,8 @@ float2 there(float2 at)
     else if (WAY == 6) { soft = 1.3; far = .8 * noise(p * 1.4 + SEED * 50) + .2 * noise(p * 3.7 + 9); }
     else if (WAY == 7) { soft = 1; far = length(p) / length(float2(half_, 1)); }
     else if (WAY == 9) far = side * p.x / half_ * .5 + .5;
+    else if (WAY == 10) { soft = 1.2; float r = length(p); far = .55 * r / length(float2(half_, 1)) + .45 * (.5 + .5 * sin(atan2(p.y, p.x) * 3 * side + log(r + .12) * 3.2 - COME * 2)) * smoothstep(0, .35, r); }
+    else if (WAY == 11) { soft = 1.1; far = .5 + .28 * sin(p.x * 2.1 + SEED * 9 + .8 * sin(p.y * 1.7)) + .22 * sin(p.y * 3.1 - p.x * .9 + SEED * 5); }
     else return float2(COME, 0);
     float m = smoothstep(0, 1, saturate((COME * (1 + soft) - far) / soft)); return float2(m, 4 * m * (1 - m));
 }struct Out { float4 c : SV_Target0; float4 much : SV_Target1; };
@@ -1768,10 +2234,27 @@ At place(float2 at)
     q.mask = pow(saturate(1 - q.d / lerp(.60, 1.35, q.full)), lerp(1.9, 1.15, q.full));
     return q;
 }
-float4 shine(float2 at, At q, float2 s)
+// What is behind the lights once they have the whole screen: a deep space in their colours. Each look has its own: a sky that
+// is lit from the horizon, clouds that flash from within, rays out of the middle, or slow haze. They would be thin lines in the
+// dark without it.
+float3 air(At q, float slow, uint n)
+{
+    bool rays = n == 10 || n == 12 || n == 15 || n == 18 || n == 20, sky_ = n == 1 || n == 4 || n == 5 || n == 14 || n == 16 || n == 17, storm_ = n == 13 || n == 11 || n == 21 || n == 9; float seed = n * 5.31, own = n * .137;
+    float2 p = q.p, u = turn(p, n * .7) * (sky_ ? float2(.7, 1.6) : 1.1) + seed; float n1 = noise(u + float2(q.t * .07, -q.t * .045)), n2 = noise(u * 2.3 + n1 * (storm_ ? 3.4 : 2.2) - q.t * .06), fog = n1 * .6 + n2 * .4, r = length(p) / view.z;
+    float3 a = pal(own + slow), b = pal(own + .34 + slow), c = pal(own + .62 + slow), col = lerp(lerp(a, b, smoothstep(-.8, .8, p.y + (fog - .5) * 1.2)), c, smoothstep(.52, .86, n2) * .75), dark = dot(col, .333); col = saturate(lerp(dark, col, 1.22));
+    float much = .045 + .74 * pow(fog, 2.6);
+    [flatten] if (sky_) much = .035 + .30 * fog * fog + .52 * exp(-sq((p.y - (n == 1 ? -.55 : n == 5 ? .30 : n == 17 ? .12 : .85)) * 1.55)) * (.65 + .6 * fog);
+    [flatten] if (storm_) much = .040 + .85 * pow(fog, 3) * (.75 + .5 * low.x) + .55 * smoothstep(.42, .75, n2) * hit.x;
+    col *= much * (.72 + .55 * low.x + .16 * hit.x) * (1.14 - .55 * r);
+    [branch] if (rays) { float ray = noise(q.n * 4.6 + float2(q.t * .10, seed)) * noise(q.n * 10.3 - float2(seed, q.t * .16)); col += c * ray * ray * (.35 + 1.5 * low.x + 1.0 * hit.x) * exp(-r * 1.4) * smoothstep(.02, .30, r) * 1.1; }
+    [unroll] for (int k = 0; k < 2; k++) { float2 g = p * (4.2 + 3.7 * k) + (sky_ ? float2(q.t * .012, 0) : float2(q.t * .09 * (k + 1), -q.t * .06)) + k * 7.7 + seed; float4 h = hash4(floor(g) + k * 31); float d = length(frac(g) - .5 - (h.xy - .5) * .7); col += lerp(c, 1, .45) * step(.62, h.z) * exp(-d * d * (sky_ ? 700 : lerp(150, 520, h.w))) * (.25 + .60 * sq(sin(time.y * (.5 + h.w) + h.x * 20)) + .5 * hit.x * h.y) * (sky_ ? saturate(.9 - p.y) : 1); }
+    return col;
+}
+float4 shine(float2 at, At q, float2 s, uint n)
 {
     float slow = time.y * .012;
     float3 light = s.x * pal(s.y + slow);
+    [branch] if (q.full > .01) light = light * lerp(1, 1.22, q.full) + air(q, slow, n) * q.full * (1 - .7 * saturate(s.x));
     // What all have in common: a glow along the rim that breathes with the music.
     float swell = .20 + .42 * lerp(low.x, low.y, .5 + .5 * sin(q.a * TAU * 2 + q.t * .3)) + .22 * hit.x * feel.x;
     swell += .10 * time.w * sq(1 - time.z);
@@ -1789,7 +2272,10 @@ float4 shine(float2 at, At q, float2 s)
 // A drawing lies on the same light and passes away with it.
 float4 draw(float2 at, At q, float4 art)
 {
-    float k = hit.z; art *= k;
+    float k = hit.z;
+    // Flat colour gets the same moving light as the rest on the whole screen, and falls off towards the corners.
+    [branch] if (q.full > .01) { float n = noise(q.p * 1.25 + float2(q.t * .07, -q.t * .045)), m = noise(q.p * 2.7 + n * 2.4 - q.t * .06), v = dot(q.p, q.p) / (view.z * view.z + 1); art.rgb *= lerp(1, (.86 + .34 * (n * .55 + m * .45)) * (1.06 - .30 * v * v), q.full); }
+    art *= k;
     [branch] if (art.a < .996)
     {
         // The glow along the rim that the lights have, in the colours that shine.
@@ -1826,21 +2312,26 @@ Out done(float4 c, float2 m, At q)
     o.c = saturate(c); o.much = m.x; return o;
 }
 #define BEGIN Out o; o.c = 0; o.much = 0; float2 m = there(at.xy); [branch] if (ROLE > 1.5 ? m.x < .004 : ROLE > .5 && m.x > .996) return o; At q = place(moved(at.xy));
-#define LOOK(n, f, far) Out p##n(float4 at : SV_Position) { BEGIN float2 s = 0; [branch] if (q.d < (q.full > .01 ? 9 : far)) s = f(q); return done(shine(at.xy, q, s), m, q); }
+#define LOOK(n, f, far) Out p##n(float4 at : SV_Position) { BEGIN float2 s = 0; [branch] if (q.d < (q.full > .01 ? 9 : far)) s = f(q); return done(shine(at.xy, q, s, n), m, q); }
 LOOK(0, silk, .6) LOOK(1, aurora, 9) LOOK(2, motes, .6) LOOK(3, petals, .6) LOOK(4, rain, 9) LOOK(5, tide, 9) LOOK(6, smoke, .6)
 LOOK(7, ribbons, 9) LOOK(8, ripples, 9) LOOK(9, pillars, 9) LOOK(10, prism, .6) LOOK(11, beams, 9) LOOK(12, embers, .8) LOOK(13, volt, 9)
 LOOK(14, lanterns, 9) LOOK(15, orbit, .6) LOOK(16, skyline, 9) LOOK(17, grid, 9) LOOK(18, ring_, .4) LOOK(19, hive, .6) LOOK(20, tunnel, .6) LOOK(21, glitch, .6)
 #define ART(n, f) Out p##n(float4 at : SV_Position) { BEGIN float4 a = 0; [branch] if (q.full > .01 || q.d < .62 || abs(q.p.y) > .2) a = f(q); return done(draw(at.xy, q, a), m, q); }
+// Those with one colour for everything take all of them where all are allowed.
+#define ANY(n, f) Out p##n(float4 at : SV_Position) { BEGIN float4 a = 0; [branch] if (q.full > .01 || q.d < .62 || abs(q.p.y) > .2) { a = f(q); a.rgb = any_(a.rgb, .26 * length(q.p) + .14 * q.p.x - .10 * q.p.y); } return done(draw(at.xy, q, a), m, q); }
 ART(22, clocks) ART(23, woods) ART(24, space) ART(25, peaks) ART(26, web) ART(27, eyes) ART(28, tube) ART(29, rays) ART(30, fire) ART(31, slash_) ART(32, jaws) ART(33, ruff) ART(34, clown) ART(35, clouds) ART(36, swamp) ART(37, vinyl) ART(38, crowd) ART(39, hands) ART(40, scrawl) ART(41, billboard) ART(42, garden)
 ART(43, racer) ART(44, purge) ART(45, flask) ART(46, lamps) ART(47, road) ART(48, dial) ART(49, pistons) ART(50, exhaust)
 ART(51, shift_) ART(52, turbo) ART(53, circuit) ART(54, wipers) ART(55, drift) ART(56, aero)
 ART(57, leaves) ART(58, joint) ART(59, shrooms) ART(60, acid) ART(61, puff) ART(62, rainbow)
-ART(63, lake) ART(64, soap) ART(65, orbs) ART(66, chrome) ART(67, neon) ART(68, crystal) ART(69, disco) ART(70, fireworks) ART(71, lasers)
+ANY(63, lake) ANY(64, soap) ANY(65, orbs) ANY(66, chrome) ANY(67, neon) ANY(68, crystal) ANY(69, disco) ANY(70, fireworks) ANY(71, lasers)
 ART(72, snow) ART(73, julia) ART(74, tree) ART(75, mandala) ART(76, gasket) ART(77, burst) ART(78, storm) ART(79, shards)
-ART(80, flight) ART(81, hall) ART(82, mercury) ART(83, city) ART(84, wormhole) ART(85, temple) ART(86, relic) ART(87, bulb) ART(88, shaft)
+ART(80, scope) ART(81, moire) ART(82, pipework) ART(83, facets) ART(84, quasi) ART(85, radar) ART(86, foil) ART(87, deco) ART(88, hyper) ART(89, ridges) ART(90, cubes)
+ART(91, cassette) ART(92, plasma) ART(93, warp) ART(94, planet) ART(95, helix) ART(96, cells)
+ANY(97, flight) ANY(98, hall) ANY(99, mercury) ANY(100, city) ANY(101, wormhole) ANY(102, temple) ART(103, relic) ART(104, bulb) ART(105, shaft)
+ART(106, gates) ART(107, lattice) ART(108, gyroid) ART(109, blocks) ART(110, knot) ART(111, nebula) ART(112, core) ART(113, pyramids)
 // The bar in the upper right corner while somebody works: a ribbon that hangs from the edge, the bass in the corner and the
 // treble where it ends. Everything is in units of its height, 44 of them.
-Out p89(float4 at : SV_Position)
+Out p114(float4 at : SV_Position)
 {
     Out o; o.much = 1; float x = 1 - at.x / high.w, y = at.y / high.w * 320, ends; float thick = ribbon(x, ends), below = y - thick, ink = smoothstep(.8, -.8, below) * smoothstep(0, .06, ends);
     float3 c = pal(x * .22 + time.y * .03); c = lerp(c, tone[4].rgb, .35 * saturate(1 - y / max(thick, 1)) * low.x); float glow = exp(-max(below, 0) * .20) * ends * (.22 + .40 * low.x + .15 * hit.x);

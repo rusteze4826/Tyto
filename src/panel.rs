@@ -2,7 +2,7 @@
 //! when something has changed, and leaves all movement to the compositor.
 use crate::look::Look;
 use crate::pages::{self, Job, Model, Page};
-use crate::ui::{above, cell, head, mark, tabs, Act, Hit, Knob, Ui, STATUS, W, WELL};
+use crate::ui::{above, cell, head, mark, tab, tabs, Act, Hit, Knob, Ui, STATUS, W, WELL};
 use crate::{app, host, names, setup, sys, update, watch};
 use smooth_compose::glass::{drive, fade, go, put, ui_color};
 use smooth_compose::parts::{soft_edges, Frame};
@@ -86,6 +86,10 @@ struct Panel {
     at: Option<usize>,
     tab: Option<usize>,
     down: Option<usize>,
+    /// The window is moved by hand: where it is held, where that began, and whether it has gone far enough to be meant.
+    pulled: Option<(POINT, POINT, bool)>,
+    /// How far down a page was when one of its own was opened.
+    left: f32,
     news: (Sender<News>, Receiver<News>),
     closing: bool,
     /// The pages that were looked at.
@@ -99,6 +103,25 @@ fn with<T: Default>(f: impl FnOnce(&mut Panel) -> T) -> T {
 }
 
 impl Panel {
+    /// The window follows the hand for as long as a button is down.
+    fn pull(&mut self, held: bool) {
+        let Some((at, from, on)) = &mut self.pulled else { return };
+        unsafe {
+            if !held {
+                self.pulled = None;
+                let _ = ReleaseCapture();
+                return;
+            }
+            let mut c = POINT::default();
+            if GetCursorPos(&mut c).is_err() {
+                return;
+            }
+            *on |= (c.x - from.x).abs().max((c.y - from.y).abs()) > 4;
+            if *on {
+                let _ = SetWindowPos(self.hwnd, None, c.x - at.x, c.y - at.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
     /// Runs something slow elsewhere.
     fn work(&self, f: impl FnOnce(&dyn Fn(News)) + Send + 'static) {
         let (to, h) = (self.news.0.clone(), self.hwnd.0 as usize);
@@ -208,7 +231,7 @@ impl Panel {
         }
         self.scroll_to(self.scroll, if new_page { None } else { self.look.motion.follow() })?;
         if tabs(self.model.page) > 0 {
-            let at = cell(self.model.page as usize, tabs(self.model.page));
+            let at = cell(tab(self.model.page), tabs(self.model.page));
             self.cell.go(at.scale(s), 9.5 * s, self.look.motion.follow(), Duration::ZERO)?;
             self.mark.go(mark(at).scale(s), 1.25 * s, self.look.motion.follow(), Duration::ZERO)?;
         }
@@ -315,14 +338,29 @@ impl Panel {
     }
     fn turn(&mut self, page: Page) -> Result<()> {
         if page != self.model.page {
-            let from = if page as usize > self.model.page as usize { ASIDE } else { -ASIDE };
+            // To the right are the pages beside it and those behind it.
+            let place = |p: Page| (tab(p), p.parent().is_some());
+            let from = if place(page) > place(self.model.page) { ASIDE } else { -ASIDE };
+            let was = self.model.page;
+            // Back where it was left.
+            let scroll = if was.parent() == Some(page) { self.left } else { 0.0 };
+            if page.parent() == Some(was) {
+                self.left = self.scroll;
+            }
             self.model.turn(page);
             self.read_page();
             self.paint(true)?;
+            if scroll > 0.0 {
+                self.scroll_to(scroll, None)?;
+            }
             let on = self.look.motion.retreat();
             go(&self.view, h!("Offset.X"), on.map(|_| from * self.scale), 0.0, on, Duration::ZERO)?;
         }
         Ok(())
+    }
+    fn kept(&mut self) {
+        watch::tell(watch::RELOAD);
+        self.model.refresh();
     }
     fn act(&mut self, a: Act) -> Result<()> {
         self.model.note = None;
@@ -353,6 +391,28 @@ impl Panel {
                 }
             }
             Act::Own(o) => self.model.own(o),
+            Act::Go(p) => return self.turn(p),
+            Act::Dial(d, up) => {
+                if let Some(v) = d.next(&self.model.st, up) {
+                    d.set(v);
+                    self.kept();
+                }
+            }
+            Act::Reset(all) => {
+                crate::wish::reset(all);
+                self.kept();
+            }
+            Act::Mood(i) => {
+                crate::wish::feel_like(i);
+                self.kept();
+            }
+            Act::Again => {
+                crate::tray::again();
+                return self.close();
+            }
+            Act::Companion => {
+                sys::open(crate::companion::PAGE);
+            }
             Act::Do(j) => self.job(j),        }
         self.paint(false)
     }
@@ -406,6 +466,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
             let _ = TrackMouseEvent(&mut t);
             with(|p| {
+                if p.pulled.is_some() {
+                    p.pull(w.0 & 1 != 0);
+                    return;
+                }
                 let (x, y) = p.point(l);
                 let _ = p.point_at(p.hit(x, y));
             });
@@ -434,13 +498,32 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 if p.down.is_some() {
                     let _ = p.hover.squeeze(1.5 * p.scale, p.look.motion.feedback());
                 } else if p.model.page == Page::Setup {
-                    // It has no title bar to be moved by, so anywhere will do.
-                    let _ = ReleaseCapture();
-                    let _ = PostMessageW(Some(h), WM_SYSCOMMAND, WPARAM((SC_MOVE | HTCAPTION) as usize), LPARAM(0));
+                    // It has no title bar to be moved by, so anywhere will do. Not the way Windows moves windows: that would
+                    // begin even when the button is up again by then, and the window would hang on the pointer.
+                    let (mut c, mut r) = (POINT::default(), RECT::default());
+                    if GetCursorPos(&mut c).is_ok() && GetWindowRect(h, &mut r).is_ok() {
+                        p.pulled = Some((POINT { x: c.x - r.left, y: c.y - r.top }, c, false));
+                        SetCapture(h);
+                    }
                 }
             }
         }),
+        // Whatever takes the pointer away ends it.
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            with(|p| {
+                p.pulled = None;
+                if m == WM_CANCELMODE {
+                    p.down = None;
+                }
+            });
+            return DefWindowProcW(h, m, w, l);
+        }
         WM_LBUTTONUP => with(|p| {
+            if p.pulled.take().is_some() {
+                let _ = ReleaseCapture();
+                into_view(h);
+                return;
+            }
             let (x, y) = p.point(l);
             let _ = p.hover.squeeze(0.0, p.look.motion.feedback());
             if let Some(i) = p.down.take().filter(|i| p.hit(x, y) == Some(*i)) {
@@ -461,10 +544,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }),
         WM_KEYDOWN => with(|p| {
             let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
-            let (i, n) = (p.model.page as usize, tabs(p.model.page));
+            let (i, n) = (tab(p.model.page), tabs(p.model.page));
             let _ = match VIRTUAL_KEY(w.0 as u16) {
                 VK_ESCAPE if p.model.ask.is_some() => p.act(Act::Cancel),
                 VK_ESCAPE if p.model.page == Page::Setup && p.model.busy.is_some() => Ok(()),
+                VK_ESCAPE | VK_BACK if p.model.page.parent().is_some() => p.turn(p.model.page.parent().unwrap_or(p.model.page)),
                 VK_ESCAPE => p.close(),
                 VK_TAB => p.step(if shift { -1 } else { 1 }),
                 VK_DOWN => p.step(1),
@@ -642,7 +726,7 @@ pub fn run(at: Option<(i32, i32)>, page: Page) -> Result<()> {
         let mut p = Panel {
             hwnd, gfx, scale, _target: target, glass, stack, well, cell, mark, head, view, scroller, slide, slid: Animated::new(0.0), hover, strip, over, focus, room, look,
             knobs: HashMap::new(), chips: vec![], model: Model::new(page), hits: vec![], anchor: (w as f32 / 2.0, (h - reach) as f32), scroll: 0.0, total: 0.0, seen: 0.0,
-            at: None, tab: None, down: None, news: channel(), closing: false, asked: vec![], top,
+            at: None, tab: None, down: None, pulled: None, left: 0.0, news: channel(), closing: false, asked: vec![], top,
         };
         p.read_now();
         p.read_page();
@@ -697,8 +781,8 @@ pub fn shot(page: Page, open: Option<String>, ask: Option<String>, out: &str) ->
         p.fill(p.area(), 0.0, pal.solid);
         if n > 0 {
             p.fill(WELL, 12.0, pal.well);
-            p.fill(cell(page as usize, n), 9.5, pal.raised);
-            p.fill(mark(cell(page as usize, n)), 1.25, pal.accent);
+            p.fill(cell(tab(page), n), 9.5, pal.raised);
+            p.fill(mark(cell(tab(page), n)), 1.25, pal.accent);
         }
         head(&mut Ui::new(Some(p), sh, pal), page, m.status(pal));
         p.inner(rect(0.0, top, W, h - top), |p| {

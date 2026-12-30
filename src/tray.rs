@@ -3,7 +3,7 @@ use crate::names::{self, Mood};
 use crate::{app, fault, host, media, music, state, sys};
 use std::ffi::c_void;
 use std::process::Child;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;
@@ -80,30 +80,87 @@ fn toggle_panel(x: i32, y: i32) {
     }
     sys::again(&["--at", &format!("{x},{y}")], NORMAL_PRIORITY_CLASS);
 }
-fn menu(hwnd: HWND, x: i32, y: i32) {
+fn menu(hwnd: HWND, x: i32, y: i32, resting: bool) {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(m, MF_STRING, 1, &HSTRING::from(format!("Open {}", app::NAME)));
+        let _ = AppendMenuW(m, MF_STRING, 3, if resting { w!("Show everything again") } else { w!("Hide everything for an hour") });
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(m, MF_STRING, 4, &HSTRING::from(format!("Restart\t{KEYS}")));
         let _ = AppendMenuW(m, MF_STRING, 2, w!("Quit"));
         let _ = SetForegroundWindow(hwnd);
         // Over the middle of the icon, not off to one side of it; Windows keeps it on the screen.
         let picked = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_CENTERALIGN | TPM_BOTTOMALIGN, x, y, None, hwnd, None);
+        // Without another message Windows may keep the menu, and with it the pointer, until the next click.
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(m);
         match picked.0 {
             1 => toggle_panel(x, y),
             2 => {
                 let _ = DestroyWindow(hwnd);
             }
+            3 => {
+                let _ = PostMessageW(Some(hwnd), HIDE, WPARAM(!resting as usize), LPARAM(0));
+            }
+            4 => again(),
             _ => {}
         }
     }
 }
+
+// ---- When something has gone wrong ----
+/// Everything of ours hides (1) or comes back (0).
+pub const HIDE: u32 = WM_APP + 11;
+/// Restarts it from anywhere, also with a pointer that no longer does what it should.
+pub const KEYS: &str = "Ctrl+Alt+Shift+T";
+pub const KEYS_OFF: &str = "NoRestartKeys";
+const HOTKEY: i32 = 7;
+pub fn listen_for_keys(h: HWND, on: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    unsafe {
+        let _ = UnregisterHotKey(Some(h), HOTKEY);
+        if on {
+            let _ = RegisterHotKey(Some(h), HOTKEY, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, b'T' as u32);
+        }
+    }
+}
+/// Starts everything anew. A process of its own does it, since this one may be what has to go.
+pub fn again() {
+    crate::hand::free_pointer();
+    sys::again(&["--again"], NORMAL_PRIORITY_CLASS);
+}
+/// That process: asks all others of ours to end, ends those that do not, and begins again.
+pub fn begin_again() {
+    crate::hand::free_pointer();
+    let (own, me) = (sys::exe(), std::process::id());
+    let others = || -> Vec<u32> { sys::processes().into_iter().map(|p| p.0).filter(|p| *p != me && sys::path_of(*p).is_some_and(|x| x.eq_ignore_ascii_case(&own))).collect() };
+    tell(QUIT);
+    host::post(app::PANEL, WM_CLOSE, 0);
+    for _ in 0..25 {
+        if others().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    for p in others() {
+        if let Some(h) = sys::process(p, PROCESS_TERMINATE) {
+            unsafe {
+                let _ = TerminateProcess(h.0, 0);
+            }
+        }
+    }
+    // Whoever hid them can no longer bring them back.
+    crate::desk::show(true);
+    crate::hand::free_pointer();
+    fault::log("everything starts anew");
+    sys::again(&["--watch"], NORMAL_PRIORITY_CLASS);
+}
 /// What was done to the icon.
-pub fn clicked(h: HWND, wp: WPARAM, lp: LPARAM) {
+pub fn clicked(h: HWND, wp: WPARAM, lp: LPARAM, resting: bool) {
     // Version 4 sends the event in the low word and the place in the other parameter.
     let (event, x, y) = (lp.0 as u32 & 0xffff, wp.0 as i16 as i32, (wp.0 >> 16) as i16 as i32);
     match event {
-        WM_CONTEXTMENU => menu(h, x, y),
+        WM_CONTEXTMENU => menu(h, x, y, resting),
         // NIN_SELECT and NIN_KEYSELECT.
         0x400 | 0x401 => toggle_panel(x, y),
         _ => {}
@@ -118,7 +175,11 @@ pub struct Part {
     now: Option<(Child, HANDLE, Instant)>,
     /// How often it has ended badly.
     pub failed: u32,
+    /// Not before.
+    wait: Option<Instant>,
 }
+/// So long after it has failed one time after the other it gets another chance.
+const REST: Duration = Duration::from_secs(300);
 unsafe extern "system" fn over(to: *mut c_void, _: bool) {
     // The number of a window has 32 bits; the message sits above them.
     let n = to as usize;
@@ -126,17 +187,17 @@ unsafe extern "system" fn over(to: *mut c_void, _: bool) {
 }
 impl Part {
     pub const fn new(word: &'static str, ended: u32) -> Part {
-        Part { word, ended, now: None, failed: 0 }
+        Part { word, ended, now: None, failed: 0, wait: None }
     }
     pub fn there(&self) -> bool {
         self.now.is_some()
     }
     pub fn start(&mut self, to: HWND) {
         use std::os::windows::{io::AsRawHandle, process::CommandExt};
-        if self.there() || self.failed > 1 {
+        if self.there() || self.failed > 1 && self.wait.is_some_and(|t| Instant::now() < t) {
             return;
         }
-        let Ok(child) = std::process::Command::new(sys::exe()).arg(self.word).creation_flags(NORMAL_PRIORITY_CLASS.0).spawn() else { return };
+        let Ok(child) = std::process::Command::new(sys::exe()).args([self.word, &std::process::id().to_string()]).creation_flags(NORMAL_PRIORITY_CLASS.0).spawn() else { return };
         let mut wait = HANDLE::default();
         let name = (to.0 as usize & 0xffff_ffff) | (self.ended as usize) << 32;
         unsafe {
@@ -156,6 +217,8 @@ impl Part {
         if end != 0 {
             // One that ran well for a while gets another chance.
             self.failed = if since.elapsed().as_secs() > 600 { 1 } else { self.failed + 1 };
+            // Longer each time, up to an hour.
+            self.wait = Some(Instant::now() + REST * (1 << (self.failed.saturating_sub(2)).min(4)).min(12));
             fault::note(&format!("{} ended", self.word.trim_start_matches('-')), &format!("{end:#010x}"), true);
             if cfg!(feature = "diag") {
                 sys::again(&["--report"], BELOW_NORMAL_PRIORITY_CLASS);

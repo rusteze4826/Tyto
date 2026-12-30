@@ -21,6 +21,7 @@ const PARTS: &[(&str, &str, u64)] = &[
     ("pages", "Painting the pages", 40),
     ("looks", "Painting the lights", 60),
     ("sound", "Listening to the sound", 15),
+    ("pointer", "Who has the mouse", 10),
     ("desktop", "Desktop icons", 15),
     ("files", "Files for the wheel", 25),
     ("net", "Reaching GitHub for updates", 20),
@@ -56,6 +57,7 @@ pub fn probe(name: &str, to: &str) -> i32 {
             }
         }
         "sound" => sound(&o),
+        "pointer" => pointer(&o),
         "desktop" => desktop(&o),
         "files" => {
             let t = Instant::now();
@@ -110,7 +112,7 @@ fn card(o: &Out) {
 }
 fn painted(o: &Out) {
     let to = std::env::temp_dir().join(format!("tyto-page-{}.bmp", std::process::id()));
-    for p in pages::Page::ALL {
+    for p in pages::Page::EVERY {
         let t = Instant::now();
         let r = panel::shot(p, None, None, &to.to_string_lossy());
         let size = std::fs::metadata(&to).map_or(0, |m| m.len());
@@ -136,6 +138,40 @@ fn desktop(o: &Out) {
             o.say(format!("{} icons of {} px, cell {:?}, {photos} photographed ({} ms)", d.items.len(), d.icon, d.cell, t.elapsed().as_millis()));
         }
         Err(e) => o.say(format!("FAILED {e:?}")),
+    }
+}
+/// Whether anything holds the pointer or takes the clicks that are meant for others. Windows are named by their kind only.
+fn pointer(o: &Out) {
+    use windows::Win32::Foundation::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let kind = |h: HWND| {
+        let mut b = [0u16; 64];
+        let n = unsafe { GetClassNameW(h, &mut b) } as usize;
+        let ours = |c: &str| c.contains("Tyto");
+        let c = String::from_utf16_lossy(&b[..n]);
+        if h.is_invalid() { "nobody".into() } else if ours(&c) { c } else { format!("{c} (not Tyto)") }
+    };
+    unsafe {
+        let (mut p, mut r) = (POINT::default(), RECT::default());
+        let _ = (GetCursorPos(&mut p), GetClipCursor(&mut r));
+        let (x, y, w, h) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        o.say(format!("all screens {w}x{h} from {x},{y}; the pointer is at {},{} and kept within {},{} to {},{}{}", p.x, p.y, r.left, r.top, r.right, r.bottom, if r.right - r.left < w || r.bottom - r.top < h { ": SOMETHING HOLDS IT" } else { "" }));
+        let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let _ = GetGUIThreadInfo(0, &mut g);
+        o.say(format!("in front {}, holds the mouse {}, being moved {}, menu open {}", kind(GetForegroundWindow()), kind(g.hwndCapture), kind(g.hwndMoveSize), kind(g.hwndMenuOwner)));
+        // Who would get a click, over all the screens.
+        let mut all: Vec<(String, u32)> = vec![];
+        let (across, down) = (32, 18);
+        for i in 0..across * down {
+            let at = POINT { x: x + w * (2 * (i % across) + 1) / (2 * across), y: y + h * (2 * (i / across) + 1) / (2 * down) };
+            let k = kind(GetAncestor(WindowFromPoint(at), GA_ROOT));
+            match all.iter_mut().find(|a| a.0 == k) {
+                Some(a) => a.1 += 1,
+                None => all.push((k, 1)),
+            }
+        }
+        let ours: Vec<String> = all.iter().filter(|a| !a.0.contains("not Tyto") && a.0 != "nobody").map(|a| format!("{} {:.1} %", a.0, a.1 as f32 * 100.0 / (across * down) as f32)).collect();
+        o.say(format!("clicks that go to Tyto now: {}", if ours.is_empty() { "none".into() } else { ours.join(", ") }));
     }
 }
 /// What the parts of it that run now cost.

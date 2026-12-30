@@ -10,9 +10,12 @@ pub const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const LISTED: &str = if cfg!(feature = "shots") { "Tyto Test" } else { app::NAME };
 pub const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\";
 
-// Windows waits a good while before it starts the first program on its list, and then lets each hold up those after it. So a
-// task of its own runs `--early` at sign-in. The entry on the list stays: it is what Task Manager shows and switches, and it
-// starts the program when there is no task.
+/// Tyto starts Smooth too, whose own entry is switched off meanwhile: started twice, it would open its settings.
+pub const FIRST: &str = "SmoothFirst";
+
+// The entry on Windows' list is what Task Manager shows and switches, and it is all that installing makes. Windows waits a good
+// while before it starts the first program on it, though, so whoever wants Smooth opened first gets a task as well, which runs
+// `--early` at sign-in. Nobody gets both without having asked: a program that signs itself up twice looks like a bad one.
 pub fn tasked() -> bool {
     // Only an administrator may look into it. That it says no, and not that there is no such thing, is the answer.
     let mut k = HKEY::default();
@@ -45,12 +48,6 @@ pub fn task(on: bool) -> bool {
     let _ = std::fs::remove_file(&file);
     ok
 }
-/// For versions from before there was one.
-pub fn keep_early() {
-    if registered() && !tasked() {
-        task(true);
-    }
-}
 /// What the task does. It waits for the taskbar and ends. `first`: what is to be there before.
 pub fn early(first: fn()) {
     for _ in 0..600 {
@@ -81,7 +78,8 @@ pub fn with_windows(on: bool) {
         } else {
             k.remove(LISTED);
         }
-        task(on);
+        // Earlier versions made the task for everybody.
+        task(on && state::on(&state::read(), FIRST));
     }
     state::set("OpenWithWindows", on);
 }

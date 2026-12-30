@@ -62,15 +62,15 @@ const WORDS: &[(&str, Kind)] = &[
 /// The looks that go with each, from calm to wild, so that there is one for every song.
 fn looks(k: Kind) -> &'static [&'static str] {
     match k {
-        Electric => &["orbs", "orbit", "chrome", "grid", "neon", "pillars", "ring", "prism", "beams", "disco", "wormhole", "gasket", "tunnel", "shards", "lasers", "shaft"],
-        Retro => &["flight", "lamps", "aero", "road", "skyline", "chrome", "neon", "grid", "city", "shift", "turbo", "drift", "exhaust"],
-        Rap => &["puff", "lamps", "joint", "skyline", "smoke", "leaves", "city", "hive", "pistons", "embers", "exhaust", "volt", "storm"],
-        Rock => &["lanterns", "rain", "orbit", "skyline", "ripples", "ribbons", "pillars", "hive", "beams", "embers", "burst", "fireworks", "volt", "storm"],
-        Heavy => &["rain", "smoke", "hall", "hive", "pistons", "embers", "tunnel", "volt", "temple", "storm", "burst", "glitch", "lasers", "shaft"],
-        Calm => &["soap", "mercury", "snow", "tree", "silk", "lanterns", "rain", "lake", "aurora", "motes", "petals", "tide", "hall", "ribbons"],
-        Groove => &["mercury", "silk", "wipers", "lamps", "orbs", "smoke", "ribbons", "dial", "neon", "ring", "disco", "fireworks"],
-        Trippy => &["soap", "aurora", "puff", "orbs", "tide", "shrooms", "leaves", "julia", "bulb", "mandala", "relic", "prism", "acid", "wormhole", "gasket", "tunnel"],
-        Pop => &["lanterns", "petals", "orbs", "aero", "chrome", "ribbons", "neon", "grid", "crystal", "disco", "rainbow", "shards", "fireworks", "burst"],
+        Electric => &["orbs", "orbit", "chrome", "grid", "neon", "pillars", "ring", "prism", "beams", "disco", "wormhole", "gasket", "tunnel", "shards", "lasers", "shaft", "helix", "scope", "moire", "hyper", "cubes", "gyroid", "gates", "plasma", "blocks", "warp", "core"],
+        Retro => &["planet", "radar", "cassette", "ridges", "scope", "deco", "pyramids", "cubes", "gates", "warp", "flight", "lamps", "aero", "road", "skyline", "chrome", "neon", "grid", "city", "shift", "turbo", "drift", "exhaust"],
+        Rap => &["cassette", "radar", "pipework", "knot", "blocks", "plasma", "core", "puff", "lamps", "joint", "skyline", "smoke", "leaves", "city", "hive", "pistons", "embers", "exhaust", "volt", "storm"],
+        Rock => &["cells", "ridges", "scope", "lattice", "plasma", "warp", "lanterns", "rain", "orbit", "skyline", "ripples", "ribbons", "pillars", "hive", "beams", "embers", "burst", "fireworks", "volt", "storm"],
+        Heavy => &["radar", "pipework", "lattice", "gyroid", "plasma", "core", "warp", "rain", "smoke", "hall", "hive", "pistons", "embers", "tunnel", "volt", "temple", "storm", "burst", "glitch", "lasers", "shaft"],
+        Calm => &["nebula", "planet", "foil", "cells", "helix", "facets", "soap", "mercury", "snow", "tree", "silk", "lanterns", "rain", "lake", "aurora", "motes", "petals", "tide", "hall", "ribbons"],
+        Groove => &["foil", "cassette", "deco", "facets", "knot", "pyramids", "cubes", "mercury", "silk", "wipers", "lamps", "orbs", "smoke", "ribbons", "dial", "neon", "ring", "disco", "fireworks"],
+        Trippy => &["nebula", "foil", "cells", "helix", "quasi", "moire", "hyper", "gyroid", "soap", "aurora", "puff", "orbs", "tide", "shrooms", "leaves", "julia", "bulb", "mandala", "relic", "prism", "acid", "wormhole", "gasket", "tunnel"],
+        Pop => &["foil", "facets", "knot", "deco", "quasi", "cubes", "gates", "blocks", "lanterns", "petals", "orbs", "aero", "chrome", "ribbons", "neon", "grid", "crystal", "disco", "rainbow", "shards", "fireworks", "burst"],
     }
 }
 fn kind(genre: &str) -> Option<Kind> {

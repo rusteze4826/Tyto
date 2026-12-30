@@ -1,4 +1,4 @@
-//! What the wheels turn through. The first one has what lies on the desktop, what was used lately before the rest, and three
+//! What the wheels turn through. The first one has what lies on the desktop, what was used lately before the rest. Around its middle three
 //! doors: to the files opened last, to all files by kind, and to the apps. Every wheel is divided the same way, so what is
 //! wanted most often is always at its beginning. Only names and dates are read, never what is in a file, and nothing of it is
 //! written down or leaves this program.
@@ -332,6 +332,10 @@ impl Library {
         rest.sort_by_key(|e| e.name().to_lowercase());
         Library { desk: (near, rest), recent: keep(recent), groups, apps }
     }
+    /// The three ways on from the desktop, and how much is behind each.
+    pub fn doors(&self) -> [(Place, usize); 3] {
+        [(Place::Recent, self.recent.len()), (Place::Files, self.groups.iter().map(|g| g.n).sum()), (Place::Apps, self.apps.len())]
+    }
     /// What a wheel shows.
     pub fn page(&self, p: Place, now: u64) -> Page {
         let mut out = Page::default();
@@ -339,13 +343,10 @@ impl Library {
             Place::Desktop => {
                 out.add("Used lately", self.desk.0.iter().cloned());
                 out.add("On the desktop", self.desk.1.iter().cloned());
-                // Right before the beginning, so all three can be seen as soon as it opens; the nearest is Recent.
-                let doors = [(Place::Apps, self.apps.len()), (Place::Files, self.groups.iter().map(|g| g.n).sum()), (Place::Recent, self.recent.len())];
-                let mut doors: Vec<_> = doors.into_iter().filter(|d| d.1 > 0).map(|d| Entry::Door(d.0, d.1)).collect();
+                // An empty desktop is no reason for an empty wheel.
                 if out.all.is_empty() {
-                    doors.reverse();
+                    out.add("Recent", self.recent.iter().take(20).cloned().map(Entry::File));
                 }
-                out.add("More", doors);
             }
             Place::Recent => self.recent.iter().for_each(|f| out.add(span(f.when, now), [Entry::File(f.clone())])),
             Place::Files => {
@@ -634,10 +635,10 @@ mod tests {
         let lying = [old("z.txt"), app("b.lnk"), old("read.pdf"), app("a.lnk"), app("own.url"), (Entry::File(file(r"C:\d\just came.png", 0, false)), NOW)];
         let l = library(&[file(r"C:\D\read.pdf", 2, true)], vec![], vec![App { id: "x".into(), name: "x".into() }], &lying);
         let p = l.page(Place::Desktop, NOW);
-        assert_eq!(parts(&p), [("Used lately", vec!["own.url", "just came.png", "b.lnk", "read.pdf"]), ("On the desktop", vec!["a.lnk", "z.txt"]), ("More", vec!["Apps", "Files", "Recent"])]);
+        assert_eq!(parts(&p), [("Used lately", vec!["own.url", "just came.png", "b.lnk", "read.pdf"]), ("On the desktop", vec!["a.lnk", "z.txt"])]);
         assert_eq!(p.all[3].about(NOW), "Opened 2 days ago, in d");
         // With nothing on the desktop, or nothing at all.
-        assert_eq!(parts(&library(&[file(r"C:\a\1.pdf", 1, true)], vec![], vec![], &[]).page(Place::Desktop, NOW)), [("More", vec!["Recent", "Files"])]);
+        assert_eq!(parts(&library(&[file(r"C:\a\1.pdf", 1, true)], vec![], vec![], &[]).page(Place::Desktop, NOW)), [("Recent", vec!["1.pdf"])]);
         assert!(library(&[], vec![], vec![], &[]).page(Place::Desktop, NOW).all.is_empty());
         let without = library(&[], vec![file(r"C:\a\1.png", 1, false)], vec![], &[]);
         assert_eq!(parts(&without.page(Place::Recent, NOW)), [("Yesterday", vec!["1.png"])], "when Windows remembers nothing");

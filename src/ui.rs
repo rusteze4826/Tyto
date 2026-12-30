@@ -1,7 +1,9 @@
 //! The pieces every page is made of. A page is a function that runs twice: once to find out how tall things are and where they
 //! can be clicked, once to paint.
+use crate::companion;
 use crate::pages::{Job, Own, Page, Switch};
 use crate::setup::{self, Stage};
+use crate::wish::Dial;
 use smooth_compose::painter::Shared;
 use smooth_compose::*;
 use smooth_shapes::color::{Color, Palette};
@@ -40,6 +42,18 @@ pub enum Act {
     Web,
     Do(Job),
     Own(Own),
+    /// Another page: into one that belongs to this one, or back.
+    Go(Page),
+    /// A number one step down or up.
+    Dial(&'static Dial, bool),
+    /// These are as they came again.
+    Reset(&'static [&'static Dial]),
+    /// How lively all of it is.
+    Mood(usize),
+    /// Everything starts anew.
+    Again,
+    /// The page of Smooth.
+    Companion,
 }
 /// What every page has in common.
 pub struct Base {
@@ -55,16 +69,19 @@ pub struct Base {
     pub stage: Stage,
     pub picks: [bool; 3],
     pub updates: String,
+    /// Whether Smooth is here.
+    pub smooth: companion::Is,
 }
 impl Base {
     pub fn new(page: Page) -> Base {
-        let mut b = Base { page, st: Value::Null, open: None, ask: None, busy: None, note: None, icons: HashMap::new(), copied: false, stage: Stage::Install, picks: [true, true, false], updates: String::new() };
+        let mut b = Base { page, st: Value::Null, open: None, ask: None, busy: None, note: None, icons: HashMap::new(), copied: false, stage: Stage::Install, picks: [true, true, false], updates: String::new(), smooth: companion::Is::Running };
         b.refresh();
         b
     }
     /// The parts that take no time to read.
     pub fn refresh(&mut self) {
         (self.st, self.stage, self.updates) = (crate::state::read(), setup::stage(), crate::update::told());
+        self.smooth = companion::is();
     }
     pub fn turn(&mut self, page: Page) {
         self.page = page;
@@ -81,7 +98,12 @@ impl Base {
     }
 }
 pub fn tabs(page: Page) -> usize {
-    if Page::ALL.contains(&page) && Page::ALL.len() > 1 { Page::ALL.len() } else { 0 }
+    if page != Page::Setup && Page::ALL.len() > 1 { Page::ALL.len() } else { 0 }
+}
+/// Which name at the top it belongs to.
+pub fn tab(page: Page) -> usize {
+    let of = page.parent().unwrap_or(page);
+    Page::ALL.iter().position(|p| *p == of).unwrap_or(0)
 }
 /// How tall the part above the page is.
 pub fn above(page: Page) -> f32 {
@@ -97,7 +119,8 @@ pub fn head(ui: &mut Ui, page: Page, status: Option<(String, Color)>) {
     ui.line(crate::app::NAME, rect(PAD + 4.0, 16.0, 200.0, 24.0), 15.0, 600, ui.pal.text, Align::Left);
     let n = tabs(page);
     for (i, p) in Page::ALL.iter().enumerate().take(n) {
-        ui.line(p.name(), cell(i, n), 12.5, if *p == page { 600 } else { 400 }, if *p == page { ui.pal.text } else { ui.pal.dim }, Align::Center);
+        let on = i == tab(page);
+        ui.line(p.name(), cell(i, n), 12.5, if on { 600 } else { 400 }, if on { ui.pal.text } else { ui.pal.dim }, Align::Center);
     }
 }
 
@@ -191,6 +214,88 @@ impl<'a> Ui<'a> {
         let to = if m.is_busy(&id) { on } else { !on };
         self.option(m, &id, Act::Set(s, to), name, what, on);
     }
+    /// The name of a page that belongs to another one, and the way back there.
+    pub fn back(&mut self, page: Page) {
+        let Some(to) = page.parent() else { return };
+        let r = rect(self.x, self.y, self.w, 30.0);
+        self.icon('\u{E76B}', rect(r.x + 4.0, r.y, 16.0, r.h), 11.0, self.pal.dim);
+        self.line(page.name(), rect(r.x + 28.0, r.y, r.w - 28.0, r.h), 15.0, 600, self.pal.text, Align::Left);
+        self.line(to.name(), rect(r.x, r.y, r.w - 6.0, r.h), 12.0, 400, self.pal.dim, Align::Right);
+        self.hit(r, 10.0, Act::Go(to));
+        self.y += 38.0;
+    }
+    /// The way to such a page: its name, what is there, and how it stands.
+    pub fn link(&mut self, to: Page, what: &str, state: &str) {
+        let r = rect(self.x, self.y, self.w, 54.0);
+        let right = r.right() - IN - 14.0;
+        self.icon('\u{E76C}', rect(right, r.y, 14.0, r.h), 10.0, self.pal.dim);
+        let sw = if state.is_empty() { 0.0 } else { self.width(state, 12.0, 400) + 8.0 };
+        self.line(state, rect(r.x, r.y, right - 8.0 - r.x, r.h), 12.0, 400, self.pal.dim, Align::Right);
+        let w = right - 10.0 - sw - r.x - IN;
+        self.line(to.name(), rect(r.x + IN, r.y + 9.0, w, 19.0), 13.5, 600, self.pal.text, Align::Left);
+        self.line(what, rect(r.x + IN, r.y + 28.0, w, 17.0), 12.0, 400, self.pal.dim, Align::Left);
+        self.hit(r, 16.0, Act::Go(to));
+        self.y += 54.0;
+    }
+    /// A number with its two buttons. The one that leads no further is faint.
+    pub fn dial(&mut self, m: &Base, d: &'static Dial) {
+        const WIDE: f32 = 136.0;
+        let (x, w) = (self.x + IN, self.w - 2.0 * IN);
+        let y0 = self.y;
+        self.line(d.name, rect(x, y0 + 10.0, w - WIDE - 8.0, 28.0), 13.0, 600, self.pal.text, Align::Left);
+        let well = rect(x + w - WIDE, y0 + 10.0, WIDE, 28.0);
+        self.fill(well, 10.0, self.pal.well);
+        for (up, g, at) in [(false, '\u{E738}', well.x + 2.0), (true, '\u{E710}', well.right() - 28.0)] {
+            let r = rect(at, well.y + 2.0, 26.0, 24.0);
+            let to = d.next(&m.st, up);
+            if to.is_some() {
+                self.fill(r, 8.0, self.pal.raised);
+                self.hit(r, 8.0, Act::Dial(d, up));
+            }
+            self.icon(g, r, 10.0, if to.is_some() { self.pal.text } else { self.pal.faint });
+        }
+        let mid = rect(well.x + 30.0, well.y, well.w - 60.0, well.h);
+        self.line(&d.words(&m.st), mid, 12.5, if d.changed(&m.st) { 600 } else { 400 }, self.pal.text, Align::Center);
+        // How far up it is, as a thin line below the value.
+        let line = rect(mid.x + 8.0, well.bottom() - 4.0, mid.w - 16.0, 2.0);
+        self.fill(line, 1.0, self.pal.track);
+        self.fill(rect(line.x, line.y, line.w * d.level(&m.st), 2.0), 1.0, self.pal.accent);
+        self.y = y0 + 42.0;
+        self.y += self.para(d.about, x, self.y, w, 12.0, 400, self.pal.dim) + 10.0;
+    }
+    /// Several of them in one card, and the way back to how they came once one is different.
+    pub fn dials(&mut self, m: &Base, name: &str, these: &'static [&'static Dial]) {
+        if !name.is_empty() {
+            self.heading(name);
+        }
+        self.card(|ui| {
+            ui.y += 2.0;
+            for d in these {
+                ui.dial(m, d);
+            }
+            if these.iter().any(|d| d.changed(&m.st)) {
+                ui.button("Back to usual", ui.x + IN, false, Some(Act::Reset(these)));
+                ui.y += 32.0 + IN;
+            }
+        });
+    }
+    /// One of a few.
+    pub fn pick(&mut self, names: &[&str], on: Option<usize>, act: impl Fn(usize) -> Act) {
+        let well = rect(self.x + IN, self.y, self.w - 2.0 * IN, 32.0);
+        self.fill(well, 11.0, self.pal.well);
+        for (i, c) in well.inset(3.0, 3.0).columns(names.len(), 0.0).into_iter().enumerate() {
+            let is = on == Some(i);
+            if is {
+                self.fill(c, 8.5, self.pal.raised);
+                self.fill(mark(c), 1.25, self.pal.accent);
+            }
+            self.line(names[i], c, 12.5, if is { 600 } else { 400 }, if is { self.pal.text } else { self.pal.dim }, Align::Center);
+            if !is {
+                self.hit(c, 8.5, act(i));
+            }
+        }
+        self.y += 32.0;
+    }
     /// The same where it cannot be had: faint, with the reason, and nothing happens on a click.
     pub fn denied(&mut self, name: &str, why: &str) {
         let (y0, w) = (self.y, self.w - 2.0 * IN - 54.0);
@@ -236,10 +341,11 @@ impl<'a> Ui<'a> {
     }
     /// What it does, what you get, what it costs.
     pub fn weigh(&mut self, rows: &[(&str, &str)]) {
-        const COL: f32 = 44.0;
+        // As wide as the longest word on the left needs.
+        let col = if rows.iter().any(|r| r.0.len() > 7) { 82.0 } else { 44.0 };
         for (label, t) in rows {
-            self.line(label, rect(self.x + IN, self.y, COL, 16.0), 12.0, 600, self.pal.text, Align::Left);
-            self.y += self.para(t, self.x + IN + COL, self.y, self.w - 2.0 * IN - COL, 12.0, 400, self.pal.dim).max(16.0) + 7.0;
+            self.line(label, rect(self.x + IN, self.y, col, 16.0), 12.0, 600, self.pal.text, Align::Left);
+            self.y += self.para(t, self.x + IN + col, self.y, self.w - 2.0 * IN - col, 12.0, 400, self.pal.dim).max(16.0) + 7.0;
         }
     }
     pub fn picture(&self, m: &Base, key: &str, r: Rect) {

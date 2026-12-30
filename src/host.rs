@@ -44,6 +44,21 @@ pub fn watch_files(tell: fn()) {
         }
     }
 }
+/// A part does not outlive whoever has started it: nobody would be left who could end it or bring it back. The number of that
+/// process comes as the second word. `end`: how it is asked to; it gets a moment for that.
+pub fn end_with_parent(end: fn()) {
+    let Some(p) = std::env::args().nth(2).and_then(|n| n.parse().ok()).and_then(|n| crate::sys::process(n, PROCESS_SYNCHRONIZE)) else { return };
+    // Held until the end of this process.
+    let h = p.0 .0 as usize;
+    std::mem::forget(p);
+    let _ = std::thread::Builder::new().name("parent".into()).stack_size(64 * 1024).spawn(move || unsafe {
+        if WaitForSingleObject(HANDLE(h as _), INFINITE) == WAIT_OBJECT_0 {
+            end();
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let _ = TerminateProcess(GetCurrentProcess(), 0);
+        }
+    });
+}
 /// The window of a part, if it is there.
 pub fn find(class: PCWSTR) -> Option<HWND> {
     unsafe { FindWindowW(class, None).ok() }

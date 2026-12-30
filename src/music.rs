@@ -20,7 +20,8 @@ use crate::look::{self, dress, Look};
 use crate::media::{self, Cmd, Song};
 use crate::corner::Corner;
 use crate::slider::{Slider, THICK};
-use crate::{desk, fault, genre, state};
+use crate::hand::{self, Hand, Part};
+use crate::{desk, fault, genre, state, wish};
 use smooth_compose::glass::{self, fade, go, ui_color};
 use smooth_compose::parts::{glide, Frame, Marquee, Wave};
 use smooth_compose::play::{Away, Carrier};
@@ -56,12 +57,14 @@ const SHOW: PCWSTR = w!("TytoMusicShow");
 /// What it is called in the settings: the light, the player, that it comes to the middle, the bar in the corner, and that the
 /// light runs along the edges of a free desktop. Without that, the bar stays and opens straight into the whole screen.
 pub const SWITCHES: [&str; 5] = ["MusicGlow", "MusicPlayer", "MusicCentre", "MusicStrip", "MusicEdges"];
+/// Off until somebody wants them: light on the main screen only, leaving the whole screen by moving, and rest on battery.
+pub const MORE: [&str; 3] = ["MusicMainOnly", "MusicLeaveByMoving", "MusicPluggedOnly"];
 /// So long before the whole screen the bar shows what comes, where there is no light along the edges.
 const AHEAD: Duration = Duration::from_millis(3000);
 /// What it wears on the whole screen: "album" or "rgb".
-const TONES: &str = "FullTones";
+pub const TONES: &str = "FullTones";
 /// How the cover is shown there: "cover" or "vinyl".
-const SHAPE: &str = "FullArt";
+pub const SHAPE: &str = "FullArt";
 pub const QUIT: u32 = WM_APP + 2;
 /// The settings have changed.
 pub const RELOAD: u32 = WM_APP + 3;
@@ -93,21 +96,20 @@ const T_COVER: usize = 13;
 const GAP: f32 = 12.0;
 /// How long the desktop has to be free before anything appears; between two windows it is for a moment.
 const FREE: Duration = Duration::from_millis(600);
-/// And how long until the light comes. It is not for whoever only looks for something on the desktop.
-const LIGHT: Duration = Duration::from_millis(3000);
-/// How long the pointer is held in the very corner before the player comes. The close button of a window is there as well:
-/// whoever wants that has clicked long before. A light fills the corner meanwhile, but not to those who only pass by.
-const FEEL: Duration = Duration::from_millis(1000);
+/// Checks see what becomes of the pointer when nothing answers any more.
+#[cfg(feature = "shots")]
+const STALL: u32 = WM_APP + 99;
+/// Now and then while the pointer is taken: whether it is still wanted here.
+const T_SURE: usize = 14;
+/// How often in a row something may go wrong before all of it is made anew.
+const PATIENCE: u32 = 6;
+/// The pointer is held in the very corner before the player comes. The close button of a window is there as well: whoever
+/// wants that has clicked long before. A light fills the corner meanwhile, but not to those who only pass by.
 const PASS: Duration = Duration::from_millis(220);
 /// How large that corner is, and how far the pointer may slip while it is held.
 const TIP: f32 = 4.0;
 const SLIP: f32 = 10.0;
-/// Nobody has touched anything for so long: the player goes to the middle.
-const SIT_BACK: Duration = Duration::from_secs(20);
-/// So long after the last movement the large player folds its keys away, and the pointer with them.
-const FOLD: Duration = Duration::from_millis(2800);
-/// A paused song keeps its place so long, and this process so long after that.
-const PAUSED: Duration = Duration::from_secs(20);
+/// So long after the music has stopped this process ends.
 const OVER_WITH: Duration = Duration::from_secs(600);
 /// So long the player waits with a new song, in case Smooth tells of it first.
 const HOLD: Duration = Duration::from_millis(450);
@@ -115,12 +117,9 @@ const HOLD: Duration = Duration::from_millis(450);
 const OPENS: f32 = 1.3;
 /// How large the bar is; most of that is only its glow.
 const LONG: (f32, f32) = (320.0, 44.0);
-/// The cover below it, how far from both edges, and how long it stays.
+/// The cover below it, how far from both edges.
 const COVER: f32 = 44.0;
 const BELOW: f32 = 20.0;
-const TELL: Duration = Duration::from_millis(4200);
-/// Once around all colours, in seconds.
-const ROUND: f32 = 30.0;
 
 fn v2(x: f32, y: f32) -> Vector2 {
     Vector2 { X: x, Y: y }
@@ -626,6 +625,37 @@ struct Wishes {
     vinyl: bool,
     /// The kind of music may be asked for.
     genre: bool,
+    /// Light on the main screen alone.
+    main: bool,
+    /// Moving the pointer is enough to leave the whole screen.
+    shy: bool,
+    /// Nothing moves on battery.
+    plugged: bool,
+    /// How long things take.
+    stay: Duration,
+    corner: Duration,
+    paused: Duration,
+    cover: Duration,
+    light: Duration,
+    sit: Duration,
+    keys: Duration,
+    round: f32,
+    /// How the scenes behave.
+    feel: Feel,
+    bright: f32,
+    rate: u32,
+}
+/// What somebody wants otherwise about the scenes: how long one stays, how long a change takes, how fast they move and how
+/// hard the beat pushes them. One is usual.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Feel {
+    pub stay: f32,
+    pub blend: f32,
+    pub speed: f32,
+    pub power: f32,
+}
+impl Feel {
+    pub const USUAL: Feel = Feel { stay: 1.0, blend: 1.0, speed: 1.0, power: 1.0 };
 }
 impl Wishes {
     fn read() -> Wishes {
@@ -636,11 +666,23 @@ impl Wishes {
             _ => v,
         };
         let [glow, player, centre, strip, edges] = SWITCHES.map(|k| state::unless_off(&v, k));
-        Wishes { glow, player, centre, strip, edges, rgb: v[TONES].as_str() == Some("rgb"), vinyl: v[SHAPE].as_str() == Some("vinyl"), genre: state::on(&v, genre::SWITCH) }
+        let [main, shy, plugged] = MORE.map(|k| state::on(&v, k));
+        Wishes {
+            glow, player, centre, strip, edges, rgb: v[TONES].as_str() == Some("rgb"), vinyl: v[SHAPE].as_str() == Some("vinyl"), genre: state::on(&v, genre::SWITCH), main, shy, plugged,
+            stay: wish::PLAYER_STAY.time(&v), corner: wish::CORNER_HOLD.time(&v), paused: wish::PAUSED_STAY.time(&v), cover: wish::COVER_STAY.time(&v), light: wish::LIGHT_AFTER.time(&v),
+            sit: wish::FULL_AFTER.time(&v), keys: wish::KEYS_STAY.time(&v), round: wish::ROUND.of(&v) as f32 / 1000.0,
+            feel: Feel { stay: wish::SCENE_STAY.share(&v), blend: wish::BLEND.share(&v), speed: wish::SPEED.share(&v), power: wish::POWER.share(&v) },
+            bright: wish::BRIGHT.share(&v), rate: wish::RATE.of(&v),
+        }
     }
 }
 struct Music {
     input: HWND,
+    hand: Hand,
+    /// How often something has gone wrong since it last went well for a while.
+    bad: (u32, Instant),
+    /// Escape leaves the whole screen; it belongs to others again right after.
+    escape: bool,
     gfx: Rc<Gfx>,
     look: Look,
     scale: f32,
@@ -694,10 +736,12 @@ struct Music {
     under: bool,
     pointer: POINT,
     entered: POINT,
+    /// When somebody last did something here. Windows' own clock may not notice: with it alone the large player could come back
+    /// at once, over and over, and take every click.
+    touched: Option<Instant>,
     tracked: bool,
     spot: Option<usize>,
     down: Option<usize>,
-    masked: Option<(u8, i32)>,
     cmd: Sender<Cmd>,
 }
 /// The screen shows its pictures evenly, but we are woken for them now a little sooner and now a little later. What moves
@@ -734,6 +778,12 @@ fn with(f: impl FnOnce(&mut Music) -> Result<()>) {
             if let Some(m) = m.as_mut() {
                 if let Err(e) = f(m) {
                     fault::note("music", &format!("{:#010x}", e.code().0), false);
+                    m.bad = if m.bad.1.elapsed() > Duration::from_secs(20) { (1, Instant::now()) } else { (m.bad.0 + 1, m.bad.1) };
+                    if m.bad.0 >= PATIENCE {
+                        // Something half drawn must not stay in the way.
+                        m.hand.reach(None, false);
+                        unsafe { PostQuitMessage(1) };
+                    }
                 }
             }
         }
@@ -755,7 +805,9 @@ fn untouched() -> Duration {
     }
     unsafe {
         let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-        let _ = GetLastInputInfo(&mut i);
+        if !GetLastInputInfo(&mut i).as_bool() {
+            return Duration::ZERO;
+        }
         Duration::from_millis(GetTickCount().wrapping_sub(i.dwTime) as u64)
     }
 }
@@ -763,7 +815,9 @@ fn untouched() -> Duration {
 fn smooth(at: &RECT) -> (bool, Option<u32>) {
     let (mut h, mut out, mut pid) = (None, false, None);
     unsafe {
-        while let Ok(w) = FindWindowExW(None, h, w!("SmoothShell"), None) {
+        // Windows that come and go meanwhile may lead back to where it began.
+        for _ in 0..16 {
+            let Ok(w) = FindWindowExW(None, h, w!("SmoothShell"), None) else { break };
             h = Some(w);
             let (mut r, mut p) = (RECT::default(), 0);
             GetWindowThreadProcessId(w, Some(&mut p));
@@ -775,9 +829,11 @@ fn smooth(at: &RECT) -> (bool, Option<u32>) {
     }
     (out, pid)
 }
-fn saving() -> bool {
+/// Whether Windows saves power, and whether it runs on battery.
+fn power() -> (bool, bool) {
     let mut p = SYSTEM_POWER_STATUS::default();
-    unsafe { GetSystemPowerStatus(&mut p) }.is_ok() && p.SystemStatusFlag == 1
+    let ok = unsafe { GetSystemPowerStatus(&mut p) }.is_ok();
+    (ok && p.SystemStatusFlag == 1, ok && p.ACLineStatus == 0)
 }
 /// Whether something lies on this screen. What only touches its edge belongs to the one beside it.
 fn taken(all: &[RECT], s: &RECT) -> bool {
@@ -831,6 +887,10 @@ impl Music {
     fn playing(&self) -> bool {
         self.song.as_ref().is_some_and(|s| s.playing)
     }
+    fn saving(&self) -> bool {
+        let (saver, battery) = power();
+        saver || battery && self.wishes.plugged
+    }
     /// And it can be heard here, not only on the phone or the television that the player steers. The light, the bar and the whole
     /// screen are for that alone; the small player still shows what plays, since its keys work there too.
     fn audible(&self) -> bool {
@@ -873,12 +933,12 @@ impl Music {
         if !self.running && self.playing() {
             media::doubt();
         }
-        let (m, playing, saving, was) = (self.look.motion, self.audible(), saving(), self.screens[0].lit);
+        let (m, playing, saving, was) = (self.look.motion, self.audible(), self.saving(), self.screens[0].lit);
         for i in 0..self.screens.len() {
             let whole = i == 0 && self.mode == Mode::Centre;
-            let mut lit = self.wishes.glow && playing && self.screens[i].free && !saving && shines(self.wishes.edges, whole);
+            let mut lit = self.wishes.glow && playing && self.screens[i].free && !saving && (i == 0 || !self.wishes.main) && shines(self.wishes.edges, whole);
             // Whoever has only just come to the desktop gets it later.
-            let wait = self.screens[i].since.map_or(Duration::ZERO, |t| LIGHT.saturating_sub(t.elapsed()));
+            let wait = self.screens[i].since.map_or(Duration::ZERO, |t| self.wishes.light.saturating_sub(t.elapsed()));
             if lit && !self.screens[i].lit && !wait.is_zero() && self.mode != Mode::Centre {
                 lit = false;
                 self.timer(T_LIGHT, wait);
@@ -901,7 +961,7 @@ impl Music {
                     (_, true) => Duration::from_millis(350),
                     _ => Duration::from_millis(260),
                 };
-                fade(&self.screens[i].glow, None, lit as u8 as f32, time, Duration::ZERO)?;
+                fade(&self.screens[i].glow, None, if lit { self.wishes.bright } else { 0.0 }, time, Duration::ZERO)?;
             }
         }
         let want = !self.screens[0].lit && self.wishes.strip && playing && !self.whole && !saving && !m.reduced && !matches!(self.mode, Mode::Open | Mode::Centre);
@@ -910,7 +970,7 @@ impl Music {
             self.timer(T_SHY, Duration::from_millis(60));
         }
         self.hang(want && !near, was, near)?;
-        let shown = self.playing() || self.paused.is_some_and(|t| t.elapsed() < PAUSED);
+        let shown = self.playing() || self.paused.is_some_and(|t| t.elapsed() < self.wishes.paused);
         let here = self.here() && shown;
         match self.mode {
             Mode::Away if here => self.come(self.small())?,
@@ -991,7 +1051,7 @@ impl Music {
     }
     /// The cover drops out of the bar when another song has begun, unless the player shows it already.
     fn tell(&mut self) -> Result<()> {
-        if self.strip.news.is_some_and(|t| t.elapsed() > TELL) || self.mode != Mode::Away {
+        if self.strip.news.is_some_and(|t| t.elapsed() > self.wishes.cover) || self.mode != Mode::Away {
             self.strip.news = None;
         }
         let Some(cover) = self.song.as_ref().and_then(|s| s.cover.clone()).filter(|_| self.strip.on && self.strip.news.is_some()) else { return Ok(()) };
@@ -1004,7 +1064,7 @@ impl Music {
         let (k, on) = (self.scale, Some(Spring::new(13.0, 0.72)));
         go(&l.visual, h!("Offset.Y"), Some(-COVER * k), BELOW * k, on, Duration::ZERO)?;
         fade(&l.visual, Some(0.0), 1.0, Duration::from_millis(220), Duration::ZERO)?;
-        self.timer(T_COVER, TELL);
+        self.timer(T_COVER, self.wishes.cover);
         Ok(())
     }
     fn hide_cover(&mut self, time: Duration) -> Result<()> {
@@ -1049,7 +1109,8 @@ impl Music {
             let mut after = HWND_TOPMOST;
             if !top {
                 let mut w = GetTopWindow(None).ok();
-                while let Some(x) = w.filter(|x| GetWindowLongW(*x, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0) {
+                for _ in 0..512 {
+                    let Some(x) = w.filter(|x| GetWindowLongW(*x, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0) else { break };
                     if x != h && IsWindowVisible(x).as_bool() {
                         after = x;
                     }
@@ -1088,9 +1149,9 @@ impl Music {
     /// Listens and moves only while there is something to see that dances.
     fn hear(&mut self) -> Result<()> {
         let seen = self.mode != Mode::Away || self.strip.on || self.screens.iter().any(|s| s.lit);
-        let want = self.audible() && !self.look.motion.reduced && !saving() && seen;
+        let want = self.audible() && !self.look.motion.reduced && !self.saving() && seen;
         // Otherwise somebody only minds the door: until there is something to hear, and that it goes on where nothing moves.
-        let door = self.playing() && !want && !saving() && (seen || !media::sounds());
+        let door = self.playing() && !want && !self.saving() && (seen || !media::sounds());
         if door != std::mem::replace(&mut self.door, door) && !want && !self.running {
             if door { media::listen(false) } else { media::stop_listening() }
         }
@@ -1199,9 +1260,10 @@ impl Music {
             }
         }
         self.dj.weak = self.kit.weak();
+        self.dj.feel = self.wishes.feel;
         self.dj.step(&media::heard(), dt, self.full);
         let d = &self.dj;
-        self.turn += dt / ROUND;
+        self.turn += dt / self.wishes.round;
         if self.mode != Mode::Away {
             self.player.wave.put(&d.bands)?;
         }
@@ -1237,7 +1299,7 @@ impl Music {
             // Only while the light waits to come, and not when looks change later on.
             let soon = self.wishes.glow && self.screens[0].free && match self.wishes.edges {
                 true => self.screens[0].since.is_some(),
-                false => self.wishes.centre && self.mode == Mode::Rest && self.here() && untouched() + AHEAD > SIT_BACK,
+                false => self.wishes.centre && self.mode == Mode::Rest && self.here() && self.rested().saturating_add(AHEAD) > self.wishes.sit,
             };
             self.strip.hint += (soon as u8 as f32 - self.strip.hint) * (1.0 - (-dt / if soon { 0.45 } else { 0.15 }).exp());
             // It gives way faster than it comes back.
@@ -1276,6 +1338,7 @@ impl Music {
     fn leave(&mut self) -> Result<()> {
         let (m, k) = (self.look.motion, 60.0 * self.scale);
         self.mode = Mode::Away;
+        self.drop_it()?;
         (self.spot, self.down) = (None, None);
         self.sense = Sense::Ready;
         self.stop(T_NEAR);
@@ -1294,6 +1357,7 @@ impl Music {
         if was == to {
             return Ok(());
         }
+        self.drop_it()?;
         if to == Mode::Centre {
             self.wake(self.screens[0].show, true);
         }
@@ -1311,6 +1375,9 @@ impl Music {
         self.player.lay(to, self.scale, self.size, on, if m.reduced { Duration::ZERO } else { time })?;
         self.player.drawn = -1.0;
         self.follow_song()?;
+        if was == Mode::Centre {
+            self.touched = Some(Instant::now());
+        }
         if was == Mode::Centre || to == Mode::Centre {
             let on = to == Mode::Centre;
             fade(&self.veil, None, on as u8 as f32, if m.reduced { Duration::ZERO } else { Duration::from_millis(if on { 650 } else { 300 }) }, Duration::ZERO)?;
@@ -1335,16 +1402,54 @@ impl Music {
             _ => Ok(()),
         }
     }
+    /// Whatever was held is let go without a consequence: the button may have come up where nobody told us.
+    fn drop_it(&mut self) -> Result<()> {
+        self.hand.let_go();
+        self.down = None;
+        if self.held.take().is_some() {
+            let on = self.look.motion.panel();
+            self.player.slider.pull(0.0, on)?;
+            self.player.slider.swell(THICK[0], on)?;
+            self.player.drawn = -1.0;
+        }
+        self.player.glow.squeeze(0.0, self.look.motion.feedback())
+    }
+    /// Windows does not always say that a button was let go or that the pointer has left.
+    fn sure(&mut self) -> Result<()> {
+        if !matches!(self.mode, Mode::Open | Mode::Centre) {
+            self.stop(T_SURE);
+            return Ok(());
+        }
+        if pretending() {
+            return Ok(());
+        }
+        if (self.held.is_some() || self.down.is_some()) && !hand::pressed() {
+            self.pointer = self.cursor();
+            self.drop_it()?;
+        }
+        if self.mode == Mode::Open && !self.on_it(self.cursor()) && self.held.is_none() {
+            self.timer(T_NEAR, self.wishes.stay);
+        }
+        // Whatever is open on this screen by now is what somebody wants to see and click.
+        if self.mode == Mode::Centre {
+            self.see(false)?;
+        }
+        Ok(())
+    }
+    /// How long nobody has done anything, neither for Windows nor here.
+    fn rested(&self) -> Duration {
+        self.touched.map_or(Duration::MAX, |t| t.elapsed()).min(untouched())
+    }
     /// Counts how long nobody has touched anything, from when they last did.
     fn arm(&self) {
         if self.wishes.centre && self.mode == Mode::Rest && self.audible() && self.screens[0].free {
-            self.timer(T_CENTRE, SIT_BACK.saturating_sub(untouched()).max(Duration::from_millis(500)));
+            self.timer(T_CENTRE, self.wishes.sit.saturating_sub(self.rested()).max(Duration::from_millis(500)));
         } else {
             self.stop(T_CENTRE);
         }
     }
     fn sat_back(&mut self) -> Result<()> {
-        if self.mode != Mode::Rest || untouched() < SIT_BACK || !self.here() || !self.audible() {
+        if self.mode != Mode::Rest || self.rested() < self.wishes.sit || !self.here() || !self.audible() {
             self.arm();
             return Ok(());
         }
@@ -1367,7 +1472,7 @@ impl Music {
             return Ok(());
         }
         if on {
-            self.timer(T_FOLD, FOLD);
+            self.timer(T_FOLD, self.wishes.keys);
         } else {
             self.stop(T_FOLD);
         }
@@ -1397,31 +1502,31 @@ impl Music {
     fn mask(&mut self) {
         let s = self.scale;
         let (w, h) = (self.size.0 as i32, self.size.1 as i32);
-        let kind = match self.mode {
-            Mode::Away if self.wishes.player && self.song.is_some() && self.sense == Sense::Ready && !desk::full_screen() => 1,
-            Mode::Away => 0,
-            Mode::Rest | Mode::Tile => 2,
-            Mode::Open => 3,
-            Mode::Centre => 4,
-        };
+        let corner = |x: f32, y: f32| Part::new(w - (x * s) as i32, 0, (x * s) as i32, (y * s) as i32);
         let (pw, ph) = self.player.size(self.mode);
-        let now = Some((kind, (pw * s) as i32 * 1000 + ph as i32));
-        if std::mem::replace(&mut self.masked, now) == now {
-            return;
-        }
-        unsafe {
-            let region = match kind {
-                0 => CreateRectRgn(0, 0, 0, 0),
-                1 => CreateRectRgn(w - (TIP * s) as i32, 0, w, (TIP * s) as i32),
-                4 => CreateRectRgn(0, 0, w, h),
-                _ => CreateRectRgn(w - ((pw + GAP) * s) as i32, 0, w, ((ph + GAP) * s) as i32),
-            };
-            SetWindowRgn(self.input, Some(region), false);
-            if kind == 0 {
-                let _ = ShowWindow(self.input, SW_HIDE);
-            } else {
-                let _ = SetWindowPos(self.input, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let part = match self.mode {
+            Mode::Away if self.wishes.player && self.song.is_some() && self.sense == Sense::Ready && !desk::full_screen() => Some(corner(TIP, TIP)),
+            Mode::Away => None,
+            Mode::Centre => Some(Part::new(0, 0, w, h)),
+            _ => Some(corner(pw + GAP, ph + GAP)),
+        };
+        self.hand.reach(part, self.mode != Mode::Away);
+        let whole = self.mode == Mode::Centre;
+        if whole != std::mem::replace(&mut self.escape, whole) {
+            unsafe {
+                if whole {
+                    let _ = RegisterHotKey(Some(self.input), 1, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
+                } else {
+                    let _ = UnregisterHotKey(Some(self.input), 1);
+                    // It was hidden there, and nobody may move it for a while.
+                    if !pretending() {
+                        SetCursor(LoadCursorW(None, IDC_ARROW).ok());
+                    }
+                }
             }
+        }
+        if matches!(self.mode, Mode::Open | Mode::Centre) {
+            self.timer(T_SURE, Duration::from_millis(1000));
         }
     }
     fn cursor(&self) -> POINT {
@@ -1453,7 +1558,7 @@ impl Music {
         Ok(())
     }
     fn felt(&mut self) -> Result<()> {
-        let pressed = !pretending() && [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0);
+        let pressed = !pretending() && hand::pressed();
         let there = self.in_corner(self.cursor());
         match self.sense {
             _ if self.mode != Mode::Away => self.stop(T_FEEL),
@@ -1471,9 +1576,9 @@ impl Music {
             Sense::Feeling(t) if t.elapsed() >= PASS && !self.filling => {
                 self.filling = true;
                 self.timer(T_REST, Duration::from_millis(1300));
-                self.corner.fill(FEEL.saturating_sub(t.elapsed()), self.look.motion.content_in())?;
+                self.corner.fill(self.wishes.corner.saturating_sub(t.elapsed()), self.look.motion.content_in())?;
             }
-            Sense::Feeling(t) if t.elapsed() >= FEEL => {
+            Sense::Feeling(t) if t.elapsed() >= self.wishes.corner => {
                 self.hush()?;
                 self.stop(T_FEEL);
                 self.come(Mode::Open)?;
@@ -1531,6 +1636,9 @@ impl Music {
             Mode::Centre => {
                 // A hand on the desk is not yet a wish to see the keys.
                 let (dx, dy) = (self.pointer.x - self.entered.x, self.pointer.y - self.entered.y);
+                if self.wishes.shy && dx.abs().max(dy.abs()) as f32 > 24.0 * self.scale {
+                    return self.change(Mode::Rest);
+                }
                 if self.player.awake || dx.abs().max(dy.abs()) > 3 {
                     self.unfold(true)?;
                     self.point()?;
@@ -1649,9 +1757,7 @@ impl Music {
     }
     fn let_go(&mut self, at: f64) -> Result<()> {
         self.down = None;
-        unsafe {
-            let _ = ReleaseCapture();
-        }
+        self.hand.let_go();
         let on = self.look.motion.panel();
         self.player.slider.pull(0.0, on)?;
         self.player.slider.swell(THICK[(self.find() == Some(LINE)) as usize], on)?;
@@ -1663,7 +1769,7 @@ impl Music {
         self.player.drawn = -1.0;
         self.follow_song()?;
         if self.mode == Mode::Open && !self.on_it(self.pointer) {
-            self.timer(T_NEAR, Duration::from_millis(350));
+            self.timer(T_NEAR, self.wishes.stay);
         }
         Ok(())
     }
@@ -1707,7 +1813,7 @@ impl Music {
             _ => {
                 if self.paused.is_none() {
                     self.paused = Some(Instant::now());
-                    self.timer(T_PAUSED, PAUSED + Duration::from_millis(200));
+                    self.timer(T_PAUSED, self.wishes.paused + Duration::from_millis(200));
                     self.timer(T_OVER, OVER_WITH);
                 }
             }
@@ -1800,9 +1906,18 @@ impl Music {
         Ok(())
     }
     fn reload(&mut self) -> Result<()> {
-        let genre = std::mem::replace(&mut self.wishes, Wishes::read()).genre;
-        if genre != self.wishes.genre {
+        let was = std::mem::replace(&mut self.wishes, Wishes::read());
+        if was.genre != self.wishes.genre {
             self.wonder();
+        }
+        if was.rate != self.wishes.rate {
+            unsafe { PostQuitMessage(1) };
+            return Ok(());
+        }
+        if was.bright != self.wishes.bright {
+            for s in self.screens.iter().filter(|s| s.lit) {
+                fade(&s.glow, None, self.wishes.bright, Duration::from_millis(200), Duration::ZERO)?;
+            }
         }
         if self.player.vinyl != self.wishes.vinyl {
             self.player.press_vinyl(self.wishes.vinyl, self.scale)?;
@@ -1813,7 +1928,6 @@ impl Music {
         self.player.paint_sides(&self.wishes, &self.look, self.scale, self.mode == Mode::Centre)?;
         self.tint(true)?;
         self.wear()?;
-        self.masked = None;
         self.decide()
     }
 }
@@ -1894,7 +2008,8 @@ unsafe extern "system" fn on_change(_: HWINEVENTHOOK, _: u32, _: HWND, object: i
     }
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let point = || POINT { x: lp.0 as i16 as i32, y: (lp.0 >> 16) as i16 as i32 };
+    // A check says where on the screen it means.
+    let point = || if pretending() { POINT { x: lp.0 as i16 as i32, y: (lp.0 >> 16) as i16 as i32 } } else { hand::point(h, lp) };
     match m {
         // The real pointer has no say in a check.
         WM_MOUSEMOVE if pretending() && wp.0 != 0x100 => {}
@@ -1910,11 +2025,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_MOUSELEAVE => with(|w| {
             (w.tracked, w.under) = (false, false);
             if w.mode == Mode::Open {
-                w.timer(T_NEAR, Duration::from_millis(350));
+                w.timer(T_NEAR, w.wishes.stay);
             }
             Ok(())
         }),
         WM_LBUTTONDOWN => with(|w| {
+            w.touched = Some(Instant::now());
             w.pointer = point();
             w.press()
         }),
@@ -1923,6 +2039,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             w.release()
         }),
         WM_RBUTTONDOWN => with(|w| if w.mode == Mode::Centre { w.change(Mode::Rest) } else { Ok(()) }),
+        WM_HOTKEY => with(|w| if w.mode == Mode::Centre { w.change(Mode::Rest) } else { Ok(()) }),
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            // Its own letting go comes by here as well, with nothing held any more.
+            with(|w| if w.held.is_some() { w.drop_it() } else { Ok(()) });
+            return DefWindowProcW(h, m, wp, lp);
+        }
+        #[cfg(feature = "shots")]
+        STALL => std::thread::sleep(Duration::from_secs(60)),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         SONG => {
             let song = LATEST.lock().unwrap().clone();
@@ -1951,6 +2075,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             }
             T_NEAR => w.left(),
             T_REST => w.at_rest(),
+            T_SURE => w.sure(),
             T_FEEL => w.felt(),
             T_CENTRE => w.sat_back(),
             // Still there, it stays away.
@@ -2017,6 +2142,7 @@ pub fn run() -> Result<()> {
     }
     let _queue = crate::host::queue()?;
     crate::host::watch_files(|| tell(LOOKS, 0));
+    crate::host::end_with_parent(|| tell(QUIT, 0));
     let news = |s: Option<Song>| {
         *LATEST.lock().unwrap() = s;
         unsafe {
@@ -2033,7 +2159,15 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     let cmd = media::follow(news);
-    while session(cmd.clone())? {}
+    let mut again: Vec<Instant> = vec![];
+    while session(cmd.clone())? {
+        // Screens may come and go one after the other, but not without end.
+        again.retain(|t| t.elapsed() < Duration::from_secs(60));
+        again.push(Instant::now());
+        if again.len() > 12 {
+            return Err(Error::from(E_FAIL));
+        }
+    }
     Ok(())
 }
 /// How many pictures a second the screen of a window shows.
@@ -2079,7 +2213,8 @@ fn session(cmd: Sender<Cmd>) -> Result<bool> {
         let c = &gfx.compositor;
         let common = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
         let kit = Kit::new(&gfx)?;
-    kit.warm([STRIP]);
+        let wishes = Wishes::read();
+        kit.warm([STRIP]);
         let mut all = vec![];
         for at in screens() {
             let (w, h) = (at.right - at.left, at.bottom - at.top);
@@ -2091,7 +2226,7 @@ fn session(cmd: Sender<Cmd>) -> Result<bool> {
             let root = c.CreateContainerVisual()?;
             root.SetSize(v2(w as f32, h as f32))?;
             target.SetRoot(&root)?;
-            let (glow, light) = (c.CreateContainerVisual()?, Light::new(&gfx, &kit, (w as f32, h as f32), pace(show))?);
+            let (glow, light) = (c.CreateContainerVisual()?, Light::new(&gfx, &kit, (w as f32, h as f32), pace(show), wishes.rate)?);
             glow.SetOpacity(0.0)?;
             glow.Children()?.InsertAtTop(&light.visual)?;
             root.Children()?.InsertAtTop(&glow)?;
@@ -2118,7 +2253,7 @@ fn session(cmd: Sender<Cmd>) -> Result<bool> {
             let root = c.CreateContainerVisual()?;
             root.SetSize(v2(size.0, high))?;
             target.SetRoot(&root)?;
-            let light = Light::new(&gfx, &kit, (w, h), pace(show))?;
+            let light = Light::new(&gfx, &kit, (w, h), pace(show), wishes.rate)?;
             light.visual.SetOffset(v3(size.0 - w, 0.0))?;
             light.visual.SetCenterPoint(v3(w, 0.0))?;
             light.visual.SetOpacity(0.0)?;
@@ -2138,16 +2273,16 @@ fn session(cmd: Sender<Cmd>) -> Result<bool> {
         let corner = Corner::new(&gfx, s, look.pal.accent)?;
         corner.visual.SetOffset(v3(size.0, 0.0))?;
         first.root.Children()?.InsertAtBottom(&corner.visual)?;
-        let input = CreateWindowExW(common, CLASS, &HSTRING::from(crate::app::NAME), WS_POPUP, 0, 0, size.0 as i32, size.1 as i32, None, None, Some(hi.into()), None)?;
+        let hand = Hand::new(CLASS, crate::app::NAME, common, hi.into())?;
+        let input = hand.hwnd;
         WINDOW.store(input.0 as usize, Relaxed);
         let shows: Vec<HWND> = all.iter().map(|s| s.show).chain([strip.show]).collect();
         let own = look::relatives(look.pal.accent);
-        let wishes = Wishes::read();
         player.paint_sides(&wishes, &look, s, false)?;
         player.press_vinyl(wishes.vinyl, s)?;
         MUSIC.set(Some(Music {
-            input, gfx, scale: s, size, screens: all, strip, whole: false, veil, player, mode: Mode::Away, song: None, paused: None, wishes, from: own, to: own, since: Instant::now(),
-            kit, dj: Dj::new(GetTickCount()), full: 0.0, turn: 0.0, round: 0.0, album: (own, 0.0), last: Instant::now(), even: Even::default(), ticks: 0, running: false, door: false, busy: false, pill: false, smooth: None, hold: Instant::now(), held: None, sought: None, sense: Sense::Ready, corner, filling: false, under: false, pointer: POINT::default(), entered: POINT::default(), tracked: false, spot: None, down: None, masked: None, cmd, look,
+            input, hand, bad: (0, Instant::now()), escape: false, gfx, scale: s, size, screens: all, strip, whole: false, veil, player, mode: Mode::Away, song: None, paused: None, wishes, from: own, to: own, since: Instant::now(),
+            kit, dj: Dj::new(GetTickCount()), full: 0.0, turn: 0.0, round: 0.0, album: (own, 0.0), last: Instant::now(), even: Even::default(), ticks: 0, running: false, door: false, busy: false, pill: false, smooth: None, hold: Instant::now(), held: None, sought: None, sense: Sense::Ready, corner, filling: false, under: false, pointer: POINT::default(), entered: POINT::default(), touched: None, tracked: false, spot: None, down: None, cmd, look,
         }));
         with(|m| m.see(false));
         let _ = PostMessageW(Some(input), SONG, WPARAM(0), LPARAM(0));
@@ -2166,9 +2301,17 @@ fn session(cmd: Sender<Cmd>) -> Result<bool> {
                 Ok(())
             });
             let ready: Vec<HANDLE> = lit.iter().map(|l| l.1).collect();
-            let first = MsgWaitForMultipleObjectsEx(Some(&ready), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE).0 as usize;
+            let first = MsgWaitForMultipleObjectsEx(Some(&ready), if ready.is_empty() { INFINITE } else { 1000 }, QS_ALLINPUT, MWMO_INPUTAVAILABLE).0 as usize;
             if let Some((i, _)) = lit.get(first) {
                 with(|m| m.frame(*i));
+            } else if first == WAIT_TIMEOUT.0 as usize {
+                // The screen is off, or the driver was replaced and nobody will ever be ready again.
+                with(|m| {
+                    if m.gfx.d3d().GetDeviceRemovedReason().is_err() {
+                        PostQuitMessage(1);
+                    }
+                    Ok(())
+                });
             }
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 if m.message == WM_QUIT {
@@ -2189,7 +2332,7 @@ fn session(cmd: Sender<Cmd>) -> Result<bool> {
             Ok(())
         });
         MUSIC.set(None);
-        for h in shows.into_iter().chain([input]) {
+        for h in shows {
             let _ = DestroyWindow(h);
         }
         Ok(m.wParam.0 == 1)
@@ -2228,7 +2371,7 @@ mod tests {
     #[test]
     fn without_the_edges_only_the_large_player_has_light() {
         assert_eq!([(true, false), (true, true), (false, true), (false, false)].map(|(e, w)| shines(e, w)), [true, true, true, false]);
-        assert!(AHEAD < SIT_BACK);
+        assert!(wish::FULL_AFTER.steps.iter().all(|t| Duration::from_millis(*t as u64) > AHEAD));
     }
     #[test]
     fn no_two_keys_lie_on_each_other() {

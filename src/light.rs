@@ -47,8 +47,10 @@ fn high(look: usize) -> f32 {
         "silk" | "smoke" => MIST,
         // Their colours pass into one another, so nobody can tell.
         "chrome" | "lake" | "purge" => LINES,
+        "nebula" => HAZE,
         // Every dot of a room is dear.
         _ if look >= DEEP => LINES,
+        "ridges" | "cells" | "foil" | "plasma" | "hyper" | "scope" => LINES,
         "aurora" | "beams" => HAZE,
         _ if look >= HIS => INK,
         _ => LINES,
@@ -376,8 +378,9 @@ pub struct Light {
     every: u32,
 }
 impl Light {
-    /// For a screen of this size that shows `hz` pictures a second.
-    pub fn new(gfx: &Gfx, kit: &Rc<Kit>, (w, h): (f32, f32), hz: u32) -> Result<Light> {
+    /// For a screen of this size that shows `hz` pictures a second. `want`: how many of ours, 0 for as many as it takes to
+    /// look smooth.
+    pub fn new(gfx: &Gfx, kit: &Rc<Kit>, (w, h): (f32, f32), hz: u32, want: u32) -> Result<Light> {
         unsafe {
             let k = (INK / h.min(w)).min(1.0);
             let size = ((w * k) as u32, (h * k) as u32);
@@ -394,7 +397,7 @@ impl Light {
             let visual = gfx.compositor.CreateSpriteVisual()?;
             visual.SetSize(Vector2 { X: w, Y: h })?;
             visual.SetBrush(&brush)?;
-            Ok(Light { visual, kit: kit.clone(), ready: swap.GetFrameLatencyWaitableObject(), swap, view: RefCell::new(Some(view)), most: size, size: Cell::new(size), every: every(hz) })
+            Ok(Light { visual, kit: kit.clone(), ready: swap.GetFrameLatencyWaitableObject(), swap, view: RefCell::new(Some(view)), most: size, size: Cell::new(size), every: every(hz, want) })
         }
     }
     /// All of it, for what is drawn as large as it is shown.
@@ -446,8 +449,9 @@ fn canvas(dev: &ID3D11Device, swap: &IDXGISwapChain2) -> Result<ID3D11RenderTarg
     }
 }
 /// How many pictures of the screen each of ours stays.
-fn every(hz: u32) -> u32 {
-    ((hz as f32 / 75.0).round() as u32).clamp(1, 4)
+fn every(hz: u32, want: u32) -> u32 {
+    let want = if want == 0 { 75 } else { want };
+    ((hz as f32 / want as f32).round() as u32).clamp(1, 4)
 }
 
 /// Every look once on the whole screen, with how long the graphics chip took, for the report.
@@ -519,7 +523,7 @@ pub fn making(to: &str) -> Result<()> {
     let _queue = crate::host::queue()?;
     let gfx = Gfx::new()?;
     let kit = Kit::new(&gfx)?;
-    let light = Light::new(&gfx, &kit, (1920.0, 1080.0), 60)?;
+    let light = Light::new(&gfx, &kit, (1920.0, 1080.0), 60, 0)?;
     let mut out = String::new();
     let mut dj = crate::dj::Dj::new(5);
     dj.step(&crate::ear::Heard { bands: [0.6; 5], bars: [0.5; 24], energy: 0.6, ..crate::ear::Heard::REST }, 0.3, 1.0);
@@ -706,7 +710,7 @@ pub fn pictures(to: &str) -> Result<()> {
                 }
                 let worn = std::env::var("TYTO_TONES").unwrap_or_default();
                 let some = [0xd8336a, 0x2a70d0, 0xf0b030, 0x30b090, 0x7040c0].map(smooth_shapes::color::rgb);
-                let tones = if n >= HIS { crate::egg::Dress { accent, full, cover: (if worn == "album" { crate::egg::cover(some[0], &some) } else { crate::egg::parts(accent) }, (worn == "album") as u8 as f32), around: (smooth_shapes::color::rgb(0x30a0f0), (worn == "rgb") as u8 as f32) }.tones(n) } else { if full > 0.0 { crate::look::rainbow() } else { crate::look::relatives(accent) }.map(|c| crate::look::dress(c, at[0])) };
+                let tones = if n >= HIS { crate::egg::Dress { accent, full, cover: (if worn == "album" { crate::egg::cover(some[0], &some) } else { crate::egg::parts(accent) }, (worn == "album") as u8 as f32), around: (smooth_shapes::color::rgb(0x30a0f0), (worn == "rgb") as u8 as f32) }.tones(n) } else { if full > 0.0 && worn == "album" { some } else if full > 0.0 { crate::look::rainbow() } else { crate::look::relatives(accent) }.map(|c| crate::look::dress(c, at[0])) };
                 let mut sheet = dj.sheet((size.0 as f32, size.1 as f32), full, 1.0);
                 kit.ctx.Begin(&steady);
                 for i in 0..80 {
@@ -740,6 +744,10 @@ pub fn pictures(to: &str) -> Result<()> {
                 kit.ctx.Unmap(&read, 0);
                 let _ = std::fs::write(format!("{to}\\{n:02}-{name}-{}.raw", if full > 0.0 { "full" } else { "desk" }), out);
             }
+        }
+        if std::env::var("TYTO_ONLY").is_ok_and(|o| !o.contains("ways")) {
+            let _ = std::fs::write(format!("{to}\\speed.txt"), speed);
+            return Ok(());
         }
         // Every way from one to the next, a third and two thirds on.
         for way in 0..crate::dj::WAYS {
@@ -834,7 +842,7 @@ mod tests {
         let named = |n: &str| LOOKS.iter().position(|l| l.0 == n).unwrap();
         let (mist, lines, ink) = (named("silk"), named("volt"), named("pistons"));
         for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0), (2560.0, 1600.0), (3840.0, 2160.0), (3440.0, 1440.0), (1080.0, 1920.0), (1366.0, 768.0)] {
-            let light = Light::new(&gfx, &kit, (w, h), 60).unwrap();
+            let light = Light::new(&gfx, &kit, (w, h), 60, 0).unwrap();
             let mut seen = vec![];
             for (step, looks) in [(0, [ink, ink]), (0, [lines, lines]), (1, [lines, ink]), (3, [mist, mist]), (1, [mist, mist]), (0, [mist, ink])] {
                 if let Some(m) = &kit.meter {
@@ -854,7 +862,9 @@ mod tests {
     #[test]
     fn every_screen_gets_a_pace_that_fits() {
         for (hz, n) in [(60, 1), (75, 1), (120, 2), (144, 2), (165, 2), (240, 3), (300, 4), (360, 4)] {
-            assert_eq!(every(hz), n, "{hz}");
+            assert_eq!(every(hz, 0), n, "{hz}");
+            assert_eq!(every(hz, u32::MAX), 1, "all of them at {hz}");
         }
+        assert_eq!((every(60, 30), every(144, 60), every(165, 120), every(300, 120)), (2, 2, 1, 3));
     }
 }

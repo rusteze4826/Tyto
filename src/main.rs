@@ -18,6 +18,7 @@ mod fault;
 mod files;
 mod genre;
 mod gpu;
+mod hand;
 mod health;
 mod host;
 mod library;
@@ -46,6 +47,8 @@ mod ui;
 mod update;
 mod watch;
 mod wheel;
+mod companion;
+mod wish;
 
 use pages::Page;
 use windows::Win32::UI::HiDpi::*;
@@ -59,7 +62,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let word = |i: usize| args.get(i).map(String::as_str);
     let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let page = after("--page").and_then(|n| Page::ALL.into_iter().chain([Page::Setup]).find(|p| p.name().eq_ignore_ascii_case(&n))).unwrap_or(Page::Memory);
+    let page = after("--page").and_then(|n| Page::EVERY.into_iter().find(|p| p.name().eq_ignore_ascii_case(&n))).unwrap_or(Page::Performance);
     fault::listen(match word(0) {
         Some("--watch") => "watcher",
         Some("--desk") => "wheel",
@@ -92,6 +95,10 @@ fn main() {
         }
         (Some("--opens-with-windows"), to) => {
             startup::with_windows(to == Some("on"));
+            0
+        }
+        (Some("--again"), _) => {
+            tray::begin_again();
             0
         }
         (Some("--fetch"), _) => {

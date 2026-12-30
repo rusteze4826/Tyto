@@ -221,7 +221,9 @@ pub fn toggle_windows() -> bool {
     const SHOW_DESKTOP: usize = 407;
     let mut after = None;
     unsafe {
-        while let Ok(h) = FindWindowExW(None, after, w!("Shell_TrayWnd"), None) {
+        // Windows that come and go meanwhile may lead back to where it began.
+        for _ in 0..16 {
+            let Ok(h) = FindWindowExW(None, after, w!("Shell_TrayWnd"), None) else { break };
             let mut pid = 0;
             GetWindowThreadProcessId(h, Some(&mut pid));
             if sys::path_of(pid).is_some_and(|p| sys::stem(&p).eq_ignore_ascii_case("explorer")) {

@@ -8,7 +8,7 @@ use crate::telemetry::Recorder;
 use crate::names::Mood;
 use crate::tray::{self, Part, MUSIC_ENDED, NOTE, SOUND, TRAY};
 pub use crate::tray::{replace_older, running, tell, QUIT, RELOAD};
-use crate::{app, boot, desk, gpu, health, host, music, rig, state, update, wheel};
+use crate::{app, desk, gpu, health, host, music, rig, state, update, wheel};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use windows::core::*;
@@ -32,6 +32,7 @@ const T_LOOK_AGAIN: usize = 3;
 const T_ALIVE: usize = 4;
 const T_FRONT: usize = 5;
 const T_SCREENS: usize = 6;
+const T_HIDDEN: usize = 7;
 
 /// Never slowed down: voice, sound, input devices, network and what people use while playing.
 const KEEP: &[&str] = &[
@@ -75,6 +76,8 @@ struct Watch {
     desk_on: bool,
     /// The process that shows the music.
     music: tray::Music,
+    /// Somebody wants to see nothing of it for a while.
+    hidden: bool,
 }
 thread_local!(static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) });
 
@@ -140,14 +143,27 @@ unsafe extern "system" fn ended(to: *mut c_void, _: bool) {
 impl Watch {
     /// There while something plays, and never beside a game.
     fn music(&mut self) {
-        self.music.go(self.hwnd, self.game.is_none());
+        self.music.go(self.hwnd, self.game.is_none() && !self.hidden);
+    }
+    fn hide(&mut self, on: bool) {
+        self.hidden = on;
+        wheel::tell(if on || self.game.is_some() { wheel::PAUSE } else { wheel::RESUME });
+        self.music();
+        unsafe {
+            if on {
+                SetTimer(Some(self.hwnd), T_HIDDEN, 3_600_000, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), T_HIDDEN);
+            }
+        }
     }
     fn music_gone(&mut self) {
         if self.music.gone() {
             self.check(false);
         }
         self.music();
-    }    /// The file wheel draws, so it lives in a process of its own. This one waits for its end and then brings the desktop
+    }
+    /// The file wheel draws, so it lives in a process of its own. This one waits for its end and then brings the desktop
     /// icons back, whatever has happened to it.
     fn desk(&mut self) {
         if !self.desk_on {
@@ -156,7 +172,7 @@ impl Watch {
         }
         let was = self.desk.there();
         self.desk.start(self.hwnd);
-        if !was && self.desk.there() && self.game.is_some() {
+        if !was && self.desk.there() && (self.game.is_some() || self.hidden) {
             wheel::tell(wheel::PAUSE);
         }
     }
@@ -178,6 +194,8 @@ impl Watch {
         self.music.reload(&s);
         self.music();
         music::tell(music::RELOAD, 0);
+        wheel::tell(wheel::RELOAD);
+        tray::listen_for_keys(self.hwnd, !state::on(&s, tray::KEYS_OFF));
         self.sorter = Sorter::new(&s);
         self.auto = state::on(&s, "AutoSort");
         self.game_mode = state::on(&s, "GameMode");
@@ -235,7 +253,9 @@ impl Watch {
     }
     fn end(&mut self) {
         let Some(s) = self.game.take() else { return };
-        wheel::tell(wheel::RESUME);
+        if !self.hidden {
+            wheel::tell(wheel::RESUME);
+        }
         self.music();
         unsafe {
             if !s.wait.is_invalid() {
@@ -343,8 +363,12 @@ unsafe extern "system" fn on_front(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _:
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
         TRAY => {
-            tray::clicked(h, wp, lp);
+            let mut hidden = false;
+            with(|w| hidden = w.hidden);
+            tray::clicked(h, wp, lp, hidden);
         }
+        tray::HIDE => with(|w| w.hide(wp.0 != 0)),
+        WM_HOTKEY => tray::again(),
         RELOAD => with(|w| {
             w.reload();
             w.check(false);
@@ -382,8 +406,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let _ = KillTimer(Some(h), T_SCREENS);
                 with(|w| w.check(false));
             }
+            T_HIDDEN => with(|w| w.hide(false)),
             T_LIBRARY => with(|w| {
                 w.check(false);
+                // One that has stopped gets another chance now and then.
+                w.desk();
+                w.music();
                 if w.game.is_none() {
                     update::maybe(&state::read());
                 }
@@ -450,6 +478,7 @@ pub fn run() -> Result<()> {
             desk: Part::new("--desk", DESK_ENDED),
             desk_on: false,
             music: tray::Music::new(),
+            hidden: false,
         };
         // New in 3.3, and on until somebody switches it off.
         if state::readable() && state::read().get("DesktopIcons").is_none() {
@@ -463,7 +492,6 @@ pub fn run() -> Result<()> {
         WATCH.set(Some(w));
         icon(hwnd, NIM_ADD, None);
         host::post(app::OTHER, RELOAD, 0);
-        std::thread::spawn(boot::keep_early);
         SetCoalescableTimer(Some(hwnd), T_LIBRARY, 600_000, None, 60_000);
         let hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_front), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         with(|w| w.front());

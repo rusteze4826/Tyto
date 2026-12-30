@@ -6,6 +6,7 @@ use crate::sorter::{Kind, Sorter};
 use crate::startup::Item;
 use crate::tweaks::{self, Group, Now, Tweak};
 use crate::ui::{mark, size, Act, Base, Ui, GAP, IN, PAD};
+use crate::wish::{self, Dial};
 use crate::{cards, fault, names, restart, rig, setup, startup, state, sys, update, watch};
 use serde_json::Value;
 use smooth_compose::*;
@@ -16,17 +17,36 @@ use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Shutdown::*;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
-    Memory,
+    Performance,
     Apps,
     Games,
     Windows,
-    More,
+    Desktop,
+    Music,
+    Look,
+    Timing,
+    Behaviour,
+    General,
+    Startup,
+    Files,
+    Laptop,
     Setup,
 }
 impl Page {
-    pub const ALL: [Page; 5] = [Page::Memory, Page::Apps, Page::Games, Page::Windows, Page::More];
+    /// The ones with a name at the top. The others belong to one of these.
+    pub const ALL: [Page; 4] = [Page::Performance, Page::Desktop, Page::Music, Page::General];
+    #[allow(dead_code)]
+    pub const EVERY: [Page; 14] = [Page::Performance, Page::Apps, Page::Games, Page::Windows, Page::Desktop, Page::Music, Page::Look, Page::Timing, Page::Behaviour, Page::General, Page::Startup, Page::Files, Page::Laptop, Page::Setup];
     pub fn name(self) -> &'static str {
-        ["Memory", "Apps", "Games", "Windows", "More", "Setup"][self as usize]
+        ["Performance", "Apps", "Games", "Windows settings", "Desktop", "Music", "Look and motion", "Timing", "Behaviour", "General", "Programs at startup", "Old files", "This laptop", "Setup"][self as usize]
+    }
+    pub fn parent(self) -> Option<Page> {
+        match self {
+            Page::Apps | Page::Games | Page::Windows => Some(Page::Performance),
+            Page::Look | Page::Timing | Page::Behaviour => Some(Page::Music),
+            Page::Startup | Page::Files | Page::Laptop => Some(Page::General),
+            _ => None,
+        }
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,6 +64,12 @@ pub enum Switch {
     Player,
     Centre,
     Updates,
+    Main,
+    Shy,
+    Plugged,
+    Keys,
+    Rgb,
+    Vinyl,
 }
 #[derive(Clone)]
 pub enum Job {
@@ -63,6 +89,8 @@ pub enum Job {
     SignOut,
     UndoAll,
     Fetch,
+    /// Installs Smooth, or opens it.
+    Smooth(bool),
     Setup(setup::Step),
 }
 impl Job {
@@ -81,6 +109,7 @@ impl Job {
             Job::SignOut => "sign-out".into(),
             Job::UndoAll => "undo".into(),
             Job::Fetch => "fetch".into(),
+            Job::Smooth(_) => "smooth".into(),
             Job::Setup(s) => s.id().into(),
         }
     }
@@ -174,13 +203,9 @@ impl Model {
             Switch::First => {
                 startup::smooth_first(on);
             }
-            Switch::Genre => {
-                crate::genre::switched(on);
-                watch::tell(watch::RELOAD);
-            }
+            _ if cards::keep(s, on) => {}
             _ => {
-                let [glow, player, centre, strip, edges] = crate::music::SWITCHES;
-                state::set(match s { Switch::Quiet => "GameMode", Switch::Desktop => "DesktopIcons", Switch::Glow => glow, Switch::Player => player, Switch::Centre => centre, Switch::Strip => strip, Switch::Edges => edges, Switch::Updates => update::SWITCH, _ => "AutoRecord" }, on);
+                state::set(match s { Switch::Quiet => "GameMode", Switch::Desktop => "DesktopIcons", _ => "AutoRecord" }, on);
                 watch::tell(watch::RELOAD);
             }
         }
@@ -214,7 +239,7 @@ impl Model {
 pub type Send<'a> = &'a dyn Fn(News, Vec<String>);
 /// Again and again while the page is open; `every` page has the state of things above it once.
 pub fn often(page: Page) -> bool {
-    page == Page::Memory
+    page == Page::Performance
 }
 pub fn read_now(send: Send) {
     let (card, st) = (gpu::card(), state::read());
@@ -231,14 +256,16 @@ pub fn read_page(page: Page, send: Send) {
             let keys = all.iter().map(|a| a.key.clone()).collect();
             send(News::Rules(all), keys);
         }
-        Page::More => {
+        Page::Laptop => {
             let (all, half) = laptop();
             send(News::Laptop(all, half), vec![]);
+        }
+        Page::Startup => {
             let all = startup::list();
             let keys = all.iter().filter_map(|i| i.target.clone()).collect();
             send(News::Startup(all), keys);
-            send(News::Old(startup::old(&startup::temp(), 7).1, startup::old(&startup::shaders(), 60).1), vec![]);
         }
+        Page::Files => send(News::Old(startup::old(&startup::temp(), 7).1, startup::old(&startup::shaders(), 60).1), vec![]),
         _ => {}
     }
 }
@@ -340,17 +367,18 @@ pub fn perform(j: Job) -> Option<String> {
             state::set(startup::FIRST, false);
             // The desktop icons are back as soon as the wheel is gone.
             state::set("DesktopIcons", false);
-            crate::music::SWITCHES.iter().for_each(|k| state::set(k, false));
-            crate::genre::switched(false);
+            cards::undo();
             watch::tell(watch::RELOAD);
             Some(if ok { "Everything is back to how it was." } else { "Some things could not be put back. Try again and allow the change when Windows asks." }.into())
         }
         Job::Fetch => Some(update::fetch()),
+        Job::Smooth(install) => cards::do_smooth(install),
         Job::Setup(s) => setup::perform(s),
     }
 }
 
 pub fn body(ui: &mut Ui, m: &Model) {
+    ui.back(m.page);
     if let Some(n) = &m.note {
         ui.card(|ui| {
             let h = ui.para(n, ui.x + IN, ui.y + 12.0, ui.w - 2.0 * IN, 12.5, 400, ui.pal.text);
@@ -358,15 +386,23 @@ pub fn body(ui: &mut Ui, m: &Model) {
         });
     }
     // On the first page it comes after what is wrong.
-    if ![Page::Memory, Page::Setup].contains(&m.page) {
+    if m.page == Page::General {
         update_card(ui, m);
     }
     match m.page {
-        Page::Memory => memory(ui, m),
+        Page::Performance => memory(ui, m),
         Page::Apps => apps(ui, m),
         Page::Games => games(ui, m),
         Page::Windows => windows(ui, m),
-        Page::More => more(ui, m),
+        Page::Desktop => desktop(ui, m),
+        Page::Music => cards::music(ui, m),
+        Page::Look => cards::look(ui, m),
+        Page::Timing => cards::timing(ui, m),
+        Page::Behaviour => cards::behaviour(ui, m),
+        Page::General => general(ui, m),
+        Page::Startup => programs(ui, m),
+        Page::Files => old_files(ui, m),
+        Page::Laptop => this_laptop(ui, m),
         Page::Setup => setup::page(ui, m),
     }
     ui.y += PAD - GAP;
@@ -416,11 +452,25 @@ fn update_card(ui: &mut Ui, m: &Model) {
     }
 }
 // ---- Memory: the chips around the graphics card ----
+fn ways(ui: &mut Ui, m: &Model) {
+    ui.card(|ui| {
+        if rig::here().card.is_some() {
+            ui.link(Page::Apps, "Which graphics chip each one uses", "");
+        }
+        let runs = state::list(&m.st, "Runs").len();
+        ui.link(Page::Games, "Quiet background, recordings", &if runs > 0 { format!("{runs} recorded") } else { String::new() });
+        let open = m.tweaks.iter().filter(|t| t.1 == Now::Open).count();
+        ui.link(Page::Windows, "For games and for privacy", &if open > 0 { format!("{open} to look at") } else { String::new() });
+    });
+}
 fn memory(ui: &mut Ui, m: &Model) {
     let r = rig::here();
     let (low, high) = (r.low(), r.high());
     fixes(ui, m);
     update_card(ui, m);
+    if !m.ready || m.card.is_none() {
+        ways(ui, m);
+    }
     let Some(card) = m.card.filter(|_| m.ready) else {
         if !m.ready {
             ui.say("Reading the card");
@@ -468,7 +518,7 @@ fn memory(ui: &mut Ui, m: &Model) {
     });
     if card.two {
         ui.card(|ui| {
-            let what = format!("Leaves the memory of the {high} to games and 3D programs. Costs a little speed in apps that draw heavily; give those the {high} back under Apps. Turning it off puts every program back where it was.");
+            let what = format!("Leaves the memory of the {high} to games and 3D programs. Apps that draw heavily get a little slower; give those the {high} back under Apps.");
             ui.choice(m, Switch::Auto, &format!("Start everything else on {low}"), &what, m.auto);
             if card.screen {
                 let own: f64 = m.apps.iter().filter(|a| a.key.is_empty()).map(|a| a.mb).sum();
@@ -483,6 +533,7 @@ fn memory(ui: &mut Ui, m: &Model) {
             ui.denied(&format!("Start everything else on {low}"), &format!("Not possible now: only the {high} is switched on, so apps have no other chip to start on and share its memory with your games. That mode is the fastest for games. {} Some laptops only have the card.{kept}", r.both()));
         });
     }
+    ways(ui, m);
     if m.auto && !state::on(&m.st, "OpenWithWindows") {
         ui.card(|ui| {
             let x = ui.x + IN;
@@ -596,6 +647,9 @@ fn chip_rows(ui: &mut Ui, m: &Model, all: &[&App]) {
 }
 fn apps(ui: &mut Ui, m: &Model) {
     let r = rig::here();
+    if r.card.is_none() {
+        return ui.say("This computer draws everything with the chip in its processor, so there is nothing to choose.");
+    }
     if !r.choice() {
         ui.say("Only one graphics chip is switched on, so all programs run on that. What you choose here counts as soon as there are two again.");
     } else {
@@ -834,22 +888,63 @@ fn tweak(ui: &mut Ui, m: &Model, t: &'static Tweak, now: Now) {
     }
 }
 
-// ---- More ----
-fn more(ui: &mut Ui, m: &Model) {
+// ---- Desktop: the wheel and the icons ----
+static WHEEL: [&Dial; 4] = [&wish::WHEEL_HOLD, &wish::WHEEL_STAY, &wish::WHEEL_COUNT, &wish::WHEEL_SIZE];
+static ICONS: [&Dial; 1] = [&wish::ICONS_STAY];
+fn desktop(ui: &mut Ui, m: &Model) {
+    let on = state::on(&m.st, "DesktopIcons");
     ui.card(|ui| {
-        ui.choice(m, Switch::WithWindows, "Open with Windows", "Needed for game mode, recordings and new games to be noticed. Sits in the tray and does nothing between games.", state::on(&m.st, "OpenWithWindows"));
+        ui.choice(m, Switch::Desktop, "File wheel and hidden icons", "Hold the pointer at the left edge of the screen and your newest files, folders and apps open as a wheel. Desktop icons stay out of sight until you ask for them. No file is ever moved.", on);
+    });
+    if !on {
+        return;
+    }
+    ui.dials(m, "Wheel", &WHEEL);
+    ui.dials(m, "Desktop icons", &ICONS);
+    ui.heading("In the wheel");
+    ui.card(|ui| {
+        ui.y += 12.0;
+        ui.weigh(&[
+            ("Scroll", "Turns it. Over the centre it jumps from part to part."),
+            ("Click", "Opens what you point at."),
+            ("Middle click", "Shows it in its folder."),
+            ("Right click", "Goes back."),
+            ("Centre", "Lets your desktop icons fly out. The three signs around it lead to recent files, all files and apps."),
+        ]);
+        ui.y += 5.0;
+    });
+}
+
+// ---- General ----
+fn general(ui: &mut Ui, m: &Model) {
+    ui.card(|ui| {
+        ui.choice(m, Switch::WithWindows, "Open with Windows", "Needed to notice games and music. Sits in the tray and does nothing in between.", state::on(&m.st, "OpenWithWindows"));
         if m.smooth_opens && state::on(&m.st, "OpenWithWindows") {
-            ui.choice(m, Switch::First, "Open Smooth first", "Starts Smooth as soon as your desktop is there, instead of near the end of Windows' startup list. Its own entry on that list is off meanwhile, because a second start would open its settings.", state::on(&m.st, crate::startup::FIRST));
+            ui.choice(m, Switch::First, "Open Smooth first", "Right after sign-in, instead of near the end of Windows' own list. Tyto adds a task to Windows' Task Scheduler for it.", state::on(&m.st, crate::startup::FIRST));
         }
     });
     ui.card(|ui| {
-        ui.choice(m, Switch::Desktop, "File wheel and hidden desktop icons", "Hold the pointer at the left edge of the screen for a moment: your newest files, folders by kind and most used apps open as a wheel to scroll through. Its middle lets your desktop icons fly out; they leave again when you stop using them. Files are never moved. It steps aside for games.", state::on(&m.st, "DesktopIcons"));
+        ui.link(Page::Startup, "What else opens with Windows", "");
+        ui.link(Page::Files, "Disk space to get back", "");
+        ui.link(Page::Laptop, "What is in it", "");
     });
-    ui.heading("Music");
-    cards::music(ui, m);
+    cards::restart(ui, m);
     cards::updates(ui, m);
-    if let Some((facts, half)) = &m.laptop {
-        ui.heading("This laptop");
+    cards::smooth(ui, m);
+    ui.heading("Undo");
+    ui.card(|ui| {
+        ui.y += 12.0;
+        ui.y += ui.para("Puts back every setting Tyto has changed: graphics choices, the driver's default, Windows settings and startup programs. Deleted files stay deleted.", ui.x + IN, ui.y, ui.w - 2.0 * IN, 12.0, 400, ui.pal.dim) + 10.0;
+        ui.careful(m, "undo", "Put everything back", "Programs go back to the chip they used before Tyto, and the video memory fills up again.", "Put back", Job::UndoAll);
+        ui.y += IN;
+    });
+}
+fn this_laptop(ui: &mut Ui, m: &Model) {
+    let Some((facts, half)) = &m.laptop else {
+        ui.say("Looking");
+        return;
+    };
+    {
         ui.card(|ui| {
             const COL: f32 = 112.0;
             ui.y += 12.0;
@@ -864,7 +959,9 @@ fn more(ui: &mut Ui, m: &Model) {
             ui.y += 6.0;
         });
     }
-    ui.heading("Programs that open with Windows");
+}
+fn programs(ui: &mut Ui, m: &Model) {
+    ui.say("Fewer of these make Windows ready sooner. A program that is off here still opens when you click it.");
     match &m.startup {
         None => ui.say("Reading the list"),
         Some(all) => ui.card(|ui| {
@@ -880,7 +977,8 @@ fn more(ui: &mut Ui, m: &Model) {
             ui.y += 4.0;
         }),
     }
-    ui.heading("Old files");
+}
+fn old_files(ui: &mut Ui, m: &Model) {
     for (shaders, name, what, ask) in [
         (false, "Temporary files", "Left over by programs and not touched for a week. Gives you disk space back, not FPS.", "These files are deleted for good. Files in use stay."),
         (true, "Old game shaders", "Prepared by games you have not played for two months. Such a game stutters a little the first time you play it again.", "These files are deleted for good. Games build them again when they need them."),
@@ -899,13 +997,6 @@ fn more(ui: &mut Ui, m: &Model) {
             }
         });
     }
-    ui.heading("Undo");
-    ui.card(|ui| {
-        ui.y += 12.0;
-        ui.y += ui.para("Puts back every setting Tyto has changed: graphics choices, the driver's default, Windows settings and startup programs. Deleted files stay deleted.", ui.x + IN, ui.y, ui.w - 2.0 * IN, 12.0, 400, ui.pal.dim) + 10.0;
-        ui.careful(m, "undo", "Put everything back", "Programs go back to the chip they used before Tyto, and the video memory fills up again.", "Put back", Job::UndoAll);
-        ui.y += IN;
-    });
 }
 
 #[cfg(test)]
@@ -933,9 +1024,14 @@ mod tests {
         assert_eq!((size(65.4), size(1536.0), size(0.0)), ("65 MB".into(), "1.5 GB".into(), "0 MB".into()));
     }
     #[test]
-    fn the_five_pages_fill_the_switch() {
-        use crate::ui::{cell, tabs, WELL};
-        assert!(cell(0, 5).x > WELL.x && cell(4, 5).right() < WELL.right());
-        assert_eq!((tabs(Page::Memory), tabs(Page::Setup)), (5, 0));
+    fn the_pages_fill_the_switch() {
+        use crate::ui::{cell, tab, tabs, WELL};
+        assert!(cell(0, 4).x > WELL.x && cell(3, 4).right() < WELL.right());
+        assert_eq!((tabs(Page::Performance), tabs(Page::Look), tabs(Page::Setup)), (4, 4, 0));
+        assert_eq!((tab(Page::Performance), tab(Page::Timing), tab(Page::Laptop)), (0, 2, 3));
+        for (i, p) in Page::EVERY.into_iter().enumerate() {
+            assert_eq!(p as usize, i);
+            assert!(p == Page::Setup || Page::ALL.contains(&p) != p.parent().is_some_and(|o| Page::ALL.contains(&o)), "{}", p.name());
+        }
     }
 }

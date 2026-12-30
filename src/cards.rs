@@ -1,35 +1,164 @@
-//! Cards that are the same in every program: music, updates, and what to do about an error.
-use crate::pages::{Job, Switch};
+//! What is the same in every program: the pages about music, and the cards for updates, for Smooth and for when something fails.
+use crate::companion::{self, Is};
+use crate::pages::{Job, Page, Switch};
 use crate::ui::{Act, Base, Ui, IN};
-use crate::{app, genre, music, state, update};
+use crate::wish::{self, Dial};
+use crate::{app, genre, music, state, tray, update, watch};
 use smooth_compose::Align;
 use smooth_shapes::rect;
 
+/// Keeps what these pages can switch. False for what is somewhere else.
+pub fn keep(s: Switch, on: bool) -> bool {
+    let [glow, player, centre, strip, edges] = music::SWITCHES;
+    let [main, shy, plugged] = music::MORE;
+    let key = match s {
+        Switch::Glow => glow,
+        Switch::Player => player,
+        Switch::Centre => centre,
+        Switch::Strip => strip,
+        Switch::Edges => edges,
+        Switch::Main => main,
+        Switch::Shy => shy,
+        Switch::Plugged => plugged,
+        Switch::Updates => update::SWITCH,
+        Switch::Genre => {
+            genre::switched(on);
+            watch::tell(watch::RELOAD);
+            return true;
+        }
+        Switch::Keys => {
+            state::set(tray::KEYS_OFF, !on);
+            watch::tell(watch::RELOAD);
+            return true;
+        }
+        Switch::Rgb | Switch::Vinyl => {
+            let (key, to) = if s == Switch::Rgb { (music::TONES, ["album", "rgb"]) } else { (music::SHAPE, ["cover", "vinyl"]) };
+            state::edit(|v| v[key] = to[on as usize].into());
+            watch::tell(watch::RELOAD);
+            return true;
+        }
+        #[allow(unreachable_patterns)]
+        _ => return false,
+    };
+    state::set(key, on);
+    watch::tell(watch::RELOAD);
+    true
+}
+/// All of it as it came, but for what is seen at all: that stays off, for whoever wants everything gone.
+pub fn undo() {
+    music::SWITCHES.iter().chain(&music::MORE).for_each(|k| state::set(k, false));
+    wish::reset(wish::ALL);
+    genre::switched(false);
+}
+
+// ---- Music ----
+static LIGHT: [&Dial; 3] = [&wish::LIGHT_AFTER, &wish::FULL_AFTER, &wish::KEYS_STAY];
+static PLAYER: [&Dial; 3] = [&wish::CORNER_HOLD, &wish::PLAYER_STAY, &wish::PAUSED_STAY];
+static BAR: [&Dial; 1] = [&wish::COVER_STAY];
+static SOUND: [&Dial; 1] = [&wish::LATE];
+static MOVES: [&Dial; 4] = [&wish::SCENE_STAY, &wish::BLEND, &wish::SPEED, &wish::POWER];
+static PICTURE: [&Dial; 2] = [&wish::BRIGHT, &wish::RATE];
+static ROUND: [&Dial; 1] = [&wish::ROUND];
+
+fn different(m: &Base, all: &[&[&Dial]]) -> &'static str {
+    if all.iter().any(|a| a.iter().any(|d| d.changed(&m.st))) { "Your own" } else { "" }
+}
 pub fn music(ui: &mut Ui, m: &Base) {
+    let on = |i: usize| state::unless_off(&m.st, music::SWITCHES[i]);
     ui.card(|ui| {
-        let on = |i: usize| state::unless_off(&m.st, music::SWITCHES[i]);
-        ui.choice(m, Switch::Glow, "Music visualiser", "Light that listens to the song and picks a look to match, in your wallpaper's accent colour. It rests while the sound comes from somewhere else, such as your phone.", on(0));
+        ui.choice(m, Switch::Glow, "Music visualiser", "Light that listens to the song, in the colour of your wallpaper.", on(0));
         if on(0) {
-            let off = match (on(1) && on(2), on(3)) {
-                (true, true) => "Off, the music bar stays in its corner and opens straight into fullscreen when you sit back.",
-                (true, false) => "Off, there is light in fullscreen only.",
-                _ => "Off, only the music bar in the corner is left.",
-            };
-            ui.choice(m, Switch::Edges, "Edge glow", &format!("Runs along the edges of your screen a few seconds after your desktop is free, and fades as soon as you open something. {off}"), on(4));
+            ui.choice(m, Switch::Edges, "Edge glow", if on(4) { "Runs along the edges of the screen while your desktop is free." } else { "Off, there is light in the corner bar and in fullscreen only." }, on(4));
         }
-        if on(0) {
-            ui.choice(m, Switch::Genre, "Go by the artist's genre too", "Asks MusicBrainz, a free music database, what kind of music an artist makes, once for each. The sound still decides; the genre only tips the scales between looks that suit it about equally. MusicBrainz gets the artist's name and, like any website, your internet address. Off, nothing is asked and the answers kept on your PC are deleted.", state::on(&m.st, genre::SWITCH));
-        }
-        let grows = match (on(0) && on(4), on(0) && on(1) && on(2)) {
-            (true, _) => " When your desktop is free it grows into the edge glow.",
-            (_, true) => " When you sit back it opens into fullscreen.",
-            _ => "",
-        };
-        ui.choice(m, Switch::Strip, "Music bar while you work", &format!("A slim light in the top right corner of your main screen that moves with the song while windows are open, and shows the album cover when the song changes. It slips away when your pointer comes near and stays away from fullscreen videos and games.{grows}"), on(3));
-        ui.choice(m, Switch::Player, "Player in the top right corner", "Stays there while your desktop is free. When windows are open, hold the pointer in the very corner for a second to bring it out.", on(1));
+        ui.choice(m, Switch::Strip, "Corner bar while you work", "A slim light at the top right. It slips away when your pointer comes near.", on(3));
+        ui.choice(m, Switch::Player, "Player in the corner", "Cover and buttons on a free desktop. Over a window, hold the pointer in the very corner to bring it out.", on(1));
         if on(1) {
-            ui.choice(m, Switch::Centre, "Fullscreen when you sit back", "After 20 seconds without mouse or keyboard the player moves to the middle and the light fills the screen, in album colours or RGB. Moving the mouse shows its buttons; a click outside them sends it back.", on(2));
+            let t = format!("Begins after {} without mouse or keyboard. A click or Esc ends it.", wish::FULL_AFTER.words(&m.st));
+            ui.choice(m, Switch::Centre, "Fullscreen when you sit back", &t, on(2));
         }
+    });
+    ui.card(|ui| {
+        let mood = match wish::mood(&m.st) {
+            Some(i) if different(m, &[&PICTURE, &ROUND]).is_empty() => wish::MOODS[i].0,
+            _ => "Your own",
+        };
+        ui.link(Page::Look, "Movement, brightness, colours", mood);
+        ui.link(Page::Timing, "When things come and go", different(m, &[&LIGHT, &PLAYER, &BAR, &SOUND]));
+        ui.link(Page::Behaviour, "Screens, battery, genre", "");
+    });
+}
+pub fn look(ui: &mut Ui, m: &Base) {
+    ui.card(|ui| {
+        ui.y += IN;
+        let names: Vec<&str> = wish::MOODS.iter().map(|m| m.0).collect();
+        ui.pick(&names, wish::mood(&m.st), Act::Mood);
+        ui.y += 10.0;
+        ui.y += ui.para("Sets the four below in one go.", ui.x + IN, ui.y, ui.w - 2.0 * IN, 12.0, 400, ui.pal.dim) + 12.0;
+    });
+    ui.dials(m, "Movement", &MOVES);
+    ui.dials(m, "Picture", &PICTURE);
+    ui.heading("In fullscreen");
+    let rgb = m.st[music::TONES].as_str() == Some("rgb");
+    ui.card(|ui| {
+        ui.choice(m, Switch::Rgb, "RGB colours", if rgb { "All colours, going round." } else { "Off, it takes the colours of the album cover." }, rgb);
+        if rgb {
+            ui.dial(m, &wish::ROUND);
+        }
+        ui.choice(m, Switch::Vinyl, "Spinning vinyl", "The cover as a record that moves with the beat.", m.st[music::SHAPE].as_str() == Some("vinyl"));
+    });
+}
+pub fn timing(ui: &mut Ui, m: &Base) {
+    ui.dials(m, "Light", &LIGHT);
+    ui.dials(m, "Player", &PLAYER);
+    ui.dials(m, "Corner bar", &BAR);
+    ui.dials(m, "Sound", &SOUND);
+}
+pub fn behaviour(ui: &mut Ui, m: &Base) {
+    let on = |i: usize| state::on(&m.st, music::MORE[i]);
+    ui.card(|ui| {
+        ui.choice(m, Switch::Main, "Main screen only", "Off, the edge glow runs on every screen that is free.", on(0));
+        ui.choice(m, Switch::Plugged, "Rest on battery", "No light while the laptop is unplugged. It always rests in Windows' battery saver.", on(2));
+        ui.choice(m, Switch::Shy, "Leave fullscreen by moving the mouse", "Off, it takes a click or Esc, so a nudge of the desk does not end it.", on(1));
+    });
+    ui.card(|ui| {
+        ui.choice(m, Switch::Genre, "Go by the artist's genre too", "Asks MusicBrainz, a free music database, once for each artist. The sound still decides; the genre only tips the scales. MusicBrainz gets the artist's name and, like any website, your internet address. Off, nothing is asked and what was learned is deleted.", state::on(&m.st, genre::SWITCH));
+    });
+}
+
+// ---- General ----
+/// Smooth: whether it is here, and the way to it if not.
+pub fn smooth(ui: &mut Ui, m: &Base) {
+    ui.heading("Smooth taskbar");
+    ui.card(|ui| {
+        let (x, w) = (ui.x + IN, ui.w - 2.0 * IN);
+        let (title, t) = match m.smooth {
+            Is::Running => ("Installed and running", format!("{} follows its glass, its speed and its colours by itself.", app::NAME)),
+            Is::Installed => ("Installed, but not running", format!("{} keeps its look either way.", app::NAME)),
+            Is::Missing => ("Install Smooth", format!("The free taskbar by fursonek that {} takes its look from. They fit together, but neither needs the other. The newest version comes from its page on GitHub, is checked against the checksum there, and is about 4 MB. It needs Windows 11.", app::NAME)),
+        };
+        ui.y += 12.0;
+        ui.y += ui.para(title, x, ui.y, w, 13.5, 600, ui.pal.text) + 4.0;
+        ui.y += ui.para(&t, x, ui.y, w, 12.0, 400, ui.pal.dim) + 10.0;
+        let at = match m.smooth {
+            _ if m.is_busy("smooth") => ui.button("Installing", x, false, None),
+            Is::Missing => ui.button("Install Smooth", x, true, Some(Act::Do(Job::Smooth(true)))),
+            Is::Installed => ui.button("Open Smooth", x, true, Some(Act::Do(Job::Smooth(false)))),
+            Is::Running => x,
+        };
+        ui.button("GitHub page", at, false, Some(Act::Companion));
+        ui.y += 32.0 + IN;
+    });
+}
+pub fn do_smooth(install: bool) -> Option<String> {
+    Some(if install { companion::install() } else { companion::open() }).filter(|t| !t.is_empty())
+}
+/// The way out when something hangs.
+pub fn restart(ui: &mut Ui, m: &Base) {
+    ui.heading("If something hangs");
+    ui.card(|ui| {
+        ui.choice(m, Switch::Keys, &format!("Restart with {}", tray::KEYS), "Works everywhere, also when the mouse does not. It frees the pointer, brings your desktop icons back and starts everything anew.", !state::on(&m.st, tray::KEYS_OFF));
+        ui.button("Restart now", ui.x + IN, false, Some(Act::Again));
+        ui.y += 32.0 + IN;
     });
 }
 pub fn updates(ui: &mut Ui, m: &Base) {
@@ -37,7 +166,7 @@ pub fn updates(ui: &mut Ui, m: &Base) {
     ui.card(|ui| {
         let x = ui.x + IN;
         if update::possible() {
-            ui.choice(m, Switch::Updates, &format!("Keep {} up to date", app::NAME), "Asks the project's page on GitHub once a day, never during a game. A new version is only taken when its signature is right, and yours comes back if the new one does not start.", state::unless_off(&m.st, update::SWITCH));
+            ui.choice(m, Switch::Updates, &format!("Keep {} up to date", app::NAME), "Looks on GitHub once a day, never during a game. Only a version with the right signature is taken, and yours comes back if the new one does not start.", state::unless_off(&m.st, update::SWITCH));
         } else {
             ui.y += 12.0;
         }

@@ -267,7 +267,8 @@ pub fn repair_desk() {
     if desk::off_in_windows() {
         if let Some(view) = desk::layer().and_then(|l| unsafe { GetParent(l) }.ok()) {
             const TOGGLE: usize = 0x7402;
-            unsafe { SendMessageW(view, WM_COMMAND, Some(WPARAM(TOGGLE)), Some(LPARAM(0))) };
+            // An Explorer that hangs must not take this along.
+            unsafe { SendMessageTimeoutW(view, WM_COMMAND, WPARAM(TOGGLE), LPARAM(0), SMTO_ABORTIFHUNG, 2000, None) };
         }
     }
     desk::report(None);
