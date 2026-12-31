@@ -16,7 +16,9 @@ pub const PAD: f32 = 16.0;
 pub const IN: f32 = 14.0;
 pub const GAP: f32 = 8.0;
 /// Where the state of things is told, beside the name.
-pub const STATUS: Rect = rect(PAD + 130.0, 14.0, W - 2.0 * PAD - 134.0, 28.0);
+pub const STATUS: Rect = rect(PAD + 130.0, 14.0, W - 2.0 * PAD - 166.0, 28.0);
+/// The cross that closes the window.
+pub const CLOSE: Rect = rect(W - PAD - 28.0, 14.0, 28.0, 28.0);
 pub const WELL: Rect = rect(PAD, 54.0, W - 2.0 * PAD, 36.0);
 /// Where one of so many page names is.
 pub fn cell(i: usize, of: usize) -> Rect {
@@ -115,6 +117,11 @@ pub fn head(ui: &mut Ui, page: Page, status: Option<(String, Color)>) {
         let w = ui.width(&t, 12.5, 400);
         ui.line(&t, STATUS, 12.5, 400, ui.pal.text, Align::Right);
         ui.fill(rect(STATUS.right() - w - 15.0, STATUS.cy() - 4.0, 8.0, 8.0), 4.0, c);
+    }
+    // The installer has a button for it.
+    if tabs(page) > 0 {
+        ui.fill(CLOSE, 14.0, ui.pal.well);
+        ui.icon('\u{E711}', CLOSE, 10.0, ui.pal.text);
     }
     ui.line(crate::app::NAME, rect(PAD + 4.0, 16.0, 200.0, 24.0), 15.0, 600, ui.pal.text, Align::Left);
     let n = tabs(page);

@@ -3,10 +3,14 @@ use crate::names::{self, Mood};
 use crate::{app, fault, host, media, music, state, sys};
 use std::ffi::c_void;
 use std::process::Child;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::HiDpi::GetDpiForSystem;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -73,15 +77,58 @@ pub fn show(hwnd: HWND, what: NOTIFY_ICON_MESSAGE, tip: &str, mood: Mood, note: 
         }
     }
 }
-/// Starts the panel, or closes the one that is open.
-fn toggle_panel(x: i32, y: i32) {
+/// Starts the panel, or closes the one that is open. `clear`: see `edge`.
+fn toggle_panel(x: i32, y: i32, clear: i32) {
+    static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    // The second half of a double click would close it again, or start another one before the first is there.
+    if asked.is_some_and(|t| t.elapsed().as_millis() < unsafe { GetDoubleClickTime() } as u128) {
+        return;
+    }
+    // One that is just leaving because of this very click is still there, too, and stays closed.
     if host::find(app::PANEL).is_some() {
         return host::post(app::PANEL, WM_CLOSE, 0);
     }
-    sys::again(&["--at", &format!("{x},{y}")], NORMAL_PRIORITY_CLASS);
+    *asked = Some(Instant::now());
+    sys::again(&["--at", &format!("{x},{y},{clear}")], NORMAL_PRIORITY_CLASS);
+}
+/// Where the taskbar ends towards the middle of the screen, or the small window with the hidden icons, whichever was clicked in.
+/// What opens has to stay clear of it: it lies above everything else for a while.
+fn edge(x: i32, y: i32) -> i32 {
+    unsafe {
+        let at = POINT { x, y };
+        let (mut r, mut m) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
+        let h = GetAncestor(WindowFromPoint(at), GA_ROOT);
+        let known = GetWindowRect(h, &mut r).is_ok() && GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut m).as_bool();
+        // Something as tall as the screen is neither.
+        let all = m.rcMonitor;
+        match r {
+            _ if !known || r.bottom - r.top >= (all.bottom - all.top) / 2 => y,
+            _ if y < (all.top + all.bottom) / 2 => r.bottom,
+            _ => r.top,
+        }
+    }
+}
+/// Windows' own menus follow the light or dark of our windows. Windows has no public way to ask for that; where this one is gone,
+/// they stay as they are.
+fn dress_menus() {
+    unsafe {
+        if crate::rig::build() < 18362 {
+            return;
+        }
+        let ask = |n: usize| sys::export(w!("uxtheme.dll"), PCSTR(n as *const u8));
+        let (Some(mode), Some(flush)) = (ask(135), ask(136)) else { return };
+        let mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(mode);
+        let flush: unsafe extern "system" fn() = std::mem::transmute(flush);
+        // 2 is always dark, 3 always light.
+        mode(if crate::look::Look::dark() { 2 } else { 3 });
+        flush();
+    }
 }
 fn menu(hwnd: HWND, x: i32, y: i32, resting: bool) {
     unsafe {
+        dress_menus();
+        let clear = edge(x, y);
         let Ok(m) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(m, MF_STRING, 1, &HSTRING::from(format!("Open {}", app::NAME)));
         let _ = AppendMenuW(m, MF_STRING, 3, if resting { w!("Show everything again") } else { w!("Hide everything for an hour") });
@@ -89,13 +136,20 @@ fn menu(hwnd: HWND, x: i32, y: i32, resting: bool) {
         let _ = AppendMenuW(m, MF_STRING, 4, &HSTRING::from(format!("Restart\t{KEYS}")));
         let _ = AppendMenuW(m, MF_STRING, 2, w!("Quit"));
         let _ = SetForegroundWindow(hwnd);
-        // Over the middle of the icon, not off to one side of it; Windows keeps it on the screen.
-        let picked = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_CENTERALIGN | TPM_BOTTOMALIGN, x, y, None, hwnd, None);
+        // Over the middle of the icon, not off to one side of it, and without covering it; Windows keeps it on the screen.
+        let r = 20 * GetDpiForSystem() as i32 / 96;
+        let free = TPMPARAMS { cbSize: size_of::<TPMPARAMS>() as u32, rcExclude: RECT { left: x - r, top: y - r, right: x + r, bottom: y + r } };
+        let picked = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_NONOTIFY | TPM_CENTERALIGN | TPM_BOTTOMALIGN | TPM_VERTICAL).0, x, y - r, hwnd, Some(&free));
         // Without another message Windows may keep the menu, and with it the pointer, until the next click.
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(m);
         match picked.0 {
-            1 => toggle_panel(x, y),
+            1 => {
+                // One that closes because of the menu is not in the way of the next.
+                host::post(app::PANEL, WM_CLOSE, 0);
+                host::gone(app::PANEL, 10);
+                toggle_panel(x, y, clear)
+            }
             2 => {
                 let _ = DestroyWindow(hwnd);
             }
@@ -162,7 +216,7 @@ pub fn clicked(h: HWND, wp: WPARAM, lp: LPARAM, resting: bool) {
     match event {
         WM_CONTEXTMENU => menu(h, x, y, resting),
         // NIN_SELECT and NIN_KEYSELECT.
-        0x400 | 0x401 => toggle_panel(x, y),
+        0x400 | 0x401 => toggle_panel(x, y, edge(x, y)),
         _ => {}
     }
 }

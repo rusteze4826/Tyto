@@ -2,7 +2,7 @@
 //! when something has changed, and leaves all movement to the compositor.
 use crate::look::Look;
 use crate::pages::{self, Job, Model, Page};
-use crate::ui::{above, cell, head, mark, tab, tabs, Act, Hit, Knob, Ui, STATUS, W, WELL};
+use crate::ui::{above, cell, head, mark, tab, tabs, Act, Hit, Knob, Ui, CLOSE, STATUS, W, WELL};
 use crate::{app, host, names, setup, sys, update, watch};
 use smooth_compose::glass::{drive, fade, go, put, ui_color};
 use smooth_compose::parts::{soft_edges, Frame};
@@ -33,11 +33,17 @@ use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
 
 const NEWS: u32 = WM_APP + 1;
+/// Another window has come to the front.
+const LEFT: u32 = WM_APP + 2;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const T_LEAVE: usize = 1;
 const T_MEMORY: usize = 2;
 const T_SCROLL: usize = 3;
 const T_LOOKS: usize = 4;
+const T_AWAY: usize = 5;
+/// So long it is still there after it has gone from sight, for the icon in the tray to know that a click that has just closed it
+/// is not one that opens it.
+const LINGER: u32 = 350;
 /// The same for every page: the names of the pages stay below the pointer when one is chosen.
 const TALL: f32 = 640.0;
 /// How far a page comes in from the side it lies on.
@@ -169,9 +175,7 @@ impl Panel {
                     watch::tell(watch::RELOAD);
                     self.read_now();
                     self.read_page();
-                    unsafe {
-                        let _ = SetForegroundWindow(self.hwnd);
-                    }
+                    self.to_front();
                 }
             }
         }
@@ -424,6 +428,43 @@ impl Panel {
         (self.model.busy, self.model.ask) = (Some(j.id()), None);
         self.work(move |send| send(News::Done(pages::perform(j))));
     }
+    /// Windows does not have to put it in front. When it does not, nothing would tell of a click elsewhere either, so it looks for
+    /// one itself for as long as that lasts.
+    fn to_front(&self) {
+        unsafe {
+            let _ = SetForegroundWindow(self.hwnd);
+            self.mind();
+        }
+    }
+    fn mind(&self) {
+        unsafe {
+            if self.stays() || GetForegroundWindow() == self.hwnd {
+                return;
+            }
+            for k in [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON] {
+                // What was pressed before does not count.
+                GetAsyncKeyState(k.0 as i32);
+            }
+            SetTimer(Some(self.hwnd), T_AWAY, 60, None);
+        }
+    }
+    /// The installer is a window like any other.
+    fn stays(&self) -> bool {
+        self.model.page == Page::Setup || cfg!(feature = "shots") && std::env::var_os("TYTO_STAY").is_some()
+    }
+    fn away(&mut self) -> Result<()> {
+        unsafe {
+            if self.closing || GetForegroundWindow() == self.hwnd {
+                let _ = KillTimer(Some(self.hwnd), T_AWAY);
+                return Ok(());
+            }
+            let pressed = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().fold(false, |a, k| GetAsyncKeyState(k.0 as i32) != 0 || a);
+            let (mut c, mut r) = (POINT::default(), RECT::default());
+            let inside = GetCursorPos(&mut c).is_ok() && GetWindowRect(self.hwnd, &mut r).is_ok() && PtInRect(&r, c).as_bool();
+            // Windows may be asking for permission for what is under way.
+            if pressed && !inside && self.model.busy.is_none() { self.close() } else { Ok(()) }
+        }
+    }
     fn close(&mut self) -> Result<()> {
         if !std::mem::replace(&mut self.closing, true) {
             let t = self.look.motion.popover();
@@ -488,6 +529,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 if p.model.page != Page::Setup {
                     let _ = p.close();
                 }
+            } else if n > 0 && CLOSE.contains(x, y) {
+                let _ = p.close();
             } else if n > 0 && STATUS.contains(x, y) {
                 let _ = p.turn(Page::ALL[0]);
                 let _ = p.scroll_to(0.0, p.look.motion.follow());
@@ -569,8 +612,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }),
         WM_TIMER => match w.0 {
             T_LEAVE => {
-                let _ = DestroyWindow(h);
+                let setup = with(|p| p.model.page == Page::Setup);
+                if setup || !IsWindowVisible(h).as_bool() {
+                    let _ = DestroyWindow(h);
+                } else {
+                    let _ = ShowWindow(h, SW_HIDE);
+                    SetTimer(Some(h), T_LEAVE, LINGER, None);
+                }
             }
+            T_AWAY => with(|p| {
+                let _ = p.away();
+            }),
             T_MEMORY => with(|p| {
                 if pages::often(p.model.page) && p.model.busy.is_none() {
                     p.read_now();
@@ -594,10 +646,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             _ => {}
         },
-        // Clicking elsewhere closes it, except when Windows is asking for permission.
-        WM_ACTIVATE if w.0 & 0xffff == 0 => with(|p| {
-            if p.model.page != Page::Setup && p.model.busy.is_none() && !(cfg!(feature = "shots") && std::env::var_os("TYTO_STAY").is_some()) {
-                let _ = p.close();
+        // Clicking elsewhere closes it. Not at once: this may come while it is in the middle of something, and would be lost.
+        WM_ACTIVATE if w.0 & 0xffff == 0 => {
+            let _ = PostMessageW(Some(h), LEFT, WPARAM(0), LPARAM(0));
+        }
+        LEFT => with(|p| {
+            if !p.stays() && GetForegroundWindow() != h {
+                if p.model.busy.is_none() {
+                    let _ = p.close();
+                } else {
+                    // Windows may be asking for permission.
+                    p.mind();
+                }
             }
         }),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
@@ -634,11 +694,28 @@ fn into_view(h: HWND) {
         }
     }
 }
-/// Where it was asked for, as the tray hands it on: "x,y".
-pub fn place(word: Option<String>) -> Option<(i32, i32)> {
-    let (x, y) = word.as_deref()?.split_once(',')?;
+/// Where it was asked for, as the tray hands it on: "x,y,edge", the last being where the taskbar ends there.
+pub fn place(word: Option<String>) -> Option<(i32, i32, i32)> {
+    let mut n = word.as_deref()?.split(',').map(|n| n.parse().ok());
+    let (x, y) = (n.next()??, n.next()??);
     // Whoever opens it with the keyboard is nowhere.
-    Some((x.parse().ok()?, y.parse().ok()?)).filter(|at| *at != (0, 0))
+    Some((x, y, n.next().flatten().unwrap_or(y))).filter(|at| (at.0, at.1) != (0, 0))
+}
+/// Its foot and its height, clear of what was clicked in as long as that leaves it enough room.
+fn clear_of(edge: Option<i32>, (foot, tall): (i32, i32), (top, bottom): (i32, i32), gap: i32) -> (i32, i32) {
+    let (head, least) = (foot - tall, tall.min((bottom - top) * 45 / 100));
+    match edge {
+        Some(e) if e > (top + bottom) / 2 && e - gap < foot => {
+            let foot = (e - gap).max(top + gap + least);
+            (foot, tall.min(foot - top - gap))
+        }
+        Some(e) if e <= (top + bottom) / 2 && e + gap > head => {
+            let head = (e + gap).min(bottom - gap - least);
+            let tall = tall.min(bottom - gap - head);
+            (head + tall, tall)
+        }
+        _ => (foot, tall),
+    }
 }
 /// Where the middle of it goes on a screen with this much room: above what was clicked, as long as all of it can be seen, and
 /// otherwise in the middle.
@@ -648,12 +725,15 @@ fn middle(at: Option<i32>, (left, right): (i32, i32), half: i32) -> i32 {
 }
 /// `at`: where on the screen it was asked for, by a click on the icon. From anywhere else, such as the start menu, it comes in the
 /// middle of the screen the pointer is on.
-pub fn run(at: Option<(i32, i32)>, page: Page) -> Result<()> {
+pub fn run(at: Option<(i32, i32, i32)>, page: Page) -> Result<()> {
     let class = if page == Page::Setup { app::INSTALL } else { app::PANEL };
     unsafe {
         if let Ok(h) = FindWindowW(class, None) {
-            let _ = SetForegroundWindow(h);
-            return Ok(());
+            // One that has just been closed makes room.
+            if IsWindowVisible(h).as_bool() || !host::gone(class, 10) {
+                let _ = SetForegroundWindow(h);
+                return Ok(());
+            }
         }
         let t0 = Instant::now();
         let _queue = host::queue()?;
@@ -663,7 +743,7 @@ pub fn run(at: Option<(i32, i32)>, page: Page) -> Result<()> {
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let mut from = POINT::default();
         let _ = GetCursorPos(&mut from);
-        if let Some((x, y)) = at {
+        if let Some((x, y, _)) = at {
             from = POINT { x, y };
         }
         let _ = GetMonitorInfoW(MonitorFromPoint(from, MONITOR_DEFAULTTONEAREST), &mut mi);
@@ -679,9 +759,11 @@ pub fn run(at: Option<(i32, i32)>, page: Page) -> Result<()> {
         let clear = if smooth { 54.0 + if look.magnify { 16.0 } else { 0.0 } } else { 12.0 };
         let reach = reach(scale);
         let room = ((free.bottom - free.top) as f32 / scale - clear - 12.0).min(TALL);
-        let (w, h) = ((W * scale) as i32 + 2 * reach, (room * scale) as i32 + 2 * reach);
+        let w = (W * scale) as i32 + 2 * reach;
         let middle = middle(at.map(|a| a.0), (free.left, free.right), w / 2 - reach + 12);
         let bottom = if look.bottom { free.bottom - gap(clear, full.bottom, free.bottom) } else { free.top + gap(clear, full.top, free.top) + (room * scale) as i32 };
+        let (bottom, tall) = clear_of(at.map(|a| a.2), (bottom, (room * scale) as i32), (free.top, free.bottom), (10.0 * scale) as i32);
+        let (room, h) = (tall as f32 / scale, tall + 2 * reach);
         let (middle, bottom) = if alone { ((free.left + free.right) / 2, (free.top + free.bottom + (room * scale) as i32) / 2) } else { (middle, bottom) };
         if let Some(i) = names::owl(names::Mood::New).filter(|_| alone) {
             SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(i.0 as isize)));
@@ -735,7 +817,7 @@ pub fn run(at: Option<(i32, i32)>, page: Page) -> Result<()> {
         p.glass.pop_in(p.anchor, p.look.motion.popover())?;
         PANEL.set(Some(p));
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
+        with(|p| p.to_front());
         SetCoalescableTimer(Some(hwnd), T_MEMORY, 3000, None, 500);
         if std::env::var_os("TYTO_TIME").is_some() {
             let _ = std::fs::write(std::env::temp_dir().join("tyto-open.txt"), format!("{:?}", t0.elapsed()));
@@ -804,4 +886,30 @@ pub fn shot(page: Page, open: Option<String>, ask: Option<String>, out: &str) ->
     }
     f.extend(px);
     std::fs::write(out, f).map_err(|e| Error::new(E_FAIL, e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn it_opens_clear_of_the_icons() {
+        // A screen of 1080, a window of 640 whose foot is at 1010, icons from 929 on.
+        assert_eq!(clear_of(Some(929), (1010, 640), (0, 1080), 10), (919, 640));
+        // Nothing in the way, or opened from the start menu.
+        assert_eq!(clear_of(Some(1032), (1010, 640), (0, 1080), 10), (1010, 640));
+        assert_eq!(clear_of(None, (1010, 640), (0, 1080), 10), (1010, 640));
+        // A taskbar at the top.
+        assert_eq!(clear_of(Some(150), (700, 640), (48, 1080), 10), (800, 640));
+        // Little room: it gets smaller, but never too small, and stays on the screen.
+        for edge in 0..=720 {
+            let (foot, tall) = clear_of(Some(edge), (700, 640), (0, 720), 12);
+            assert!(tall >= 324 && foot - tall >= 0 && foot <= 720, "{edge}: {foot} {tall}");
+        }
+    }
+    #[test]
+    fn the_place_comes_as_words() {
+        let p = |t: &str| place(Some(t.into()));
+        assert_eq!((p("466,957,929"), p("466,957"), p("-20,30,40")), (Some((466, 957, 929)), Some((466, 957, 957)), Some((-20, 30, 40))));
+        assert_eq!((p("0,0,0"), p("x"), p(""), place(None)), (None, None, None, None));
+    }
 }

@@ -45,15 +45,23 @@ fn value<'a>(t: &'a str, section: &str, key: &str) -> Option<&'a str> {
     None
 }
 
+fn is_dark(theme: &str) -> bool {
+    match theme {
+        "dark" => true,
+        "light" => false,
+        _ => sys::number(HKEY_CURRENT_USER, THEME, "SystemUsesLightTheme") != Some(1),
+    }
+}
+
 impl Look {
+    /// Only that, for what Windows draws for us.
+    pub fn dark() -> bool {
+        is_dark(value(&std::fs::read_to_string(config()).unwrap_or_default(), "look", "theme").unwrap_or_default())
+    }
     pub fn read() -> Look {
         let t = std::fs::read_to_string(config()).unwrap_or_default();
         let get = |s: &str, k: &str| value(&t, s, k).unwrap_or_default();
-        let dark = match get("look", "theme") {
-            "dark" => true,
-            "light" => false,
-            _ => sys::number(HKEY_CURRENT_USER, THEME, "SystemUsesLightTheme") != Some(1),
-        };
+        let dark = is_dark(get("look", "theme"));
         let (pal, clear) = palette(dark, accent(get("look", "accent")), get("look", "tint").parse().unwrap_or(0.62));
         let mut moves = BOOL(1);
         let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut moves as *mut _ as _), Default::default()) };
