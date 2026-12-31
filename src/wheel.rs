@@ -54,6 +54,9 @@ pub const RELOAD: u32 = WM_APP + 9;
 /// Checks see what becomes of the pointer when nothing answers any more.
 #[cfg(feature = "shots")]
 const STALL: u32 = WM_APP + 99;
+/// Checks ask how it stands; what must never be is written down.
+#[cfg(feature = "shots")]
+const STATE: u32 = WM_APP + 98;
 const NEWS: u32 = WM_APP + 5;
 /// The pictures of the desktop icons lie over the real ones.
 const COVERED: u32 = WM_APP + 6;
@@ -77,6 +80,11 @@ const T_PHOTO: usize = 11;
 const T_IDLE: usize = 12;
 /// Now and then while it is open: whether the pointer is really still there.
 const T_SURE: usize = 13;
+/// Whoever rests on something wants to know more about it, and later what else can be done with it.
+const T_CARD: usize = 14;
+const T_HINT: usize = 15;
+const CARD: Duration = Duration::from_millis(320);
+const HINT: Duration = Duration::from_millis(1300);
 
 // All in units of the interface; angles in degrees, clockwise from straight ahead.
 const AXLE: f32 = 54.0;
@@ -84,30 +92,64 @@ const AXLE: f32 = 54.0;
 #[derive(Clone, Copy)]
 struct Dims {
     disc: f32,
-    /// Where the middles of the pictures are.
+    /// How far the middles of the pictures are from the axle: straight ahead, and right above it. Seen a little from the side
+    /// it is, so that the rows spread over all of the glass.
     ring: f32,
+    tall: f32,
     step: f32,
     /// Beyond this angle nothing of a picture can be seen any more.
     sight: f32,
 }
 impl Dims {
-    /// So many of them can be seen at once, on the larger wheel two more.
-    fn of(outer: bool, count: u32) -> Dims {
-        let (d, steps) = if outer { (&OUTER, [20.0, 15.0, 12.0]) } else { (&INNER, [36.0, 26.0, 21.0]) };
+    /// So many of them can be seen at once.
+    fn of(count: u32) -> Dims {
         let i = (count.clamp(5, 9) as usize - 5) / 2;
-        let shown = (5 + 2 * i + if outer { 2 } else { 0 }) as f32;
-        Dims { step: steps[i], sight: (shown + 1.0) / 2.0 * steps[i], ..*d }
+        let step = [23.0, 18.0, 14.5][i];
+        Dims { step, sight: (3 + i) as f32 * step, ..WHEEL_ }
+    }
+    fn shown(&self) -> usize {
+        (2.0 * self.sight / self.step).round() as usize - 1
+    }
+    /// Where a place is, seen from the axle.
+    fn spot(&self, angle: f32) -> (f32, f32) {
+        let (s, c) = angle.to_radians().sin_cos();
+        (c * self.ring, s * self.tall)
+    }
+    /// The angle of a place that lies so far above or below the middle.
+    fn slope(&self, dy: f32) -> f32 {
+        (dy / self.tall).clamp(-1.0, 1.0).asin().to_degrees()
+    }
+    /// How far it is to the rim at that height.
+    fn rim(&self, dy: f32) -> f32 {
+        ASIDE + (self.disc * self.disc - dy * dy).max(0.0).sqrt()
+    }
+    /// Whether the glass reaches so far from the axle.
+    fn holds(&self, dx: f32, dy: f32, more: f32) -> bool {
+        (dx - ASIDE).hypot(dy) <= self.disc + more
     }
 }
-const INNER: Dims = Dims { disc: 204.0, ring: 156.0, step: 26.0, sight: 104.0 };
-const OUTER: Dims = Dims { disc: 300.0, ring: 252.0, step: 15.0, sight: 75.0 };
-const DIMS: [&Dims; 2] = [&INNER, &OUTER];
+/// Both wheels are alike, so everything stays where the hand has learnt it to be: pictures near the middle, their names beside
+/// them, all on the same glass.
+const WHEEL_: Dims = Dims { disc: 280.0, ring: 160.0, tall: 215.0, step: 18.0, sight: 72.0 };
+/// The glass lies further to the right than the axle: around what is on it, and over no more of the screen than that takes.
+const ASIDE: f32 = 60.0;
+/// What the first wheel shrinks to while the second is open.
+const CORE: f32 = 118.0;
+const SHRUNK: f32 = CORE / WHEEL_.disc;
+/// Further in there are no places, only the signs and the middle.
+const WITHIN: f32 = 128.0;
+/// Where a name begins, seen from the middle of its picture, and how wide it can be.
+const BESIDE: f32 = 30.0;
+const NAME: f32 = 128.0;
+/// The light on the row that is pointed at: how far it reaches to the left of the picture, and how large it is.
+const LEFT: f32 = 27.0;
+const ROW: (f32, f32) = (LEFT + BESIDE + NAME + 12.0, 46.0);
 /// The last so many steps before the end of what can be seen are where it fades.
 const FADE: f32 = 1.7;
-/// Where the doors are: how far from the axle, how large, and at which angles.
-const DOOR: f32 = 84.0;
-const SIDE: f32 = 34.0;
-const DOORS: [f32; 3] = [-54.0, 0.0, 54.0];
+/// Where the signs are: how far from the axle, how large, and at which angles.
+const DOOR: f32 = 92.0;
+const SIGNS: (f32, f32) = (52.0, 46.0);
+const DOORS: [f32; 4] = [-63.0, -21.0, 21.0, 63.0];
 const HUB: f32 = 36.0;
 /// What the middle grows to when it says where one is.
 const SIGN: f32 = 50.0;
@@ -121,6 +163,8 @@ const AGAIN: Duration = Duration::from_millis(150);
 /// How often in a row something may go wrong before all of it is made anew.
 const PATIENCE: u32 = 3;
 const PASS: Duration = Duration::from_millis(110);
+/// Within this comes the second half of a double click.
+const SECOND: Duration = Duration::from_millis(350);
 /// Whoever slides along the edge further than this is on the way to somewhere else.
 const SLIDE: f32 = 60.0;
 /// The most steps that are drawn on the way; for more the wheel starts nearer.
@@ -134,7 +178,7 @@ enum Spot {
     None,
     Hub,
     Back,
-    /// One of the three around the middle.
+    /// One of the signs around the middle.
     Door(usize),
     At(i64),
 }
@@ -157,11 +201,12 @@ struct Grab {
     on: bool,
 }
 struct Slot {
-    /// The line before it, where a part begins.
-    line: Option<Layer>,
+    /// What the part is called that begins with it.
+    head: Option<(ContainerVisual, &'static str)>,
     holder: ContainerVisual,
     pic: ContainerVisual,
     layer: Layer,
+    name: Layer,
     entry: Entry,
 }
 struct Ring {
@@ -169,11 +214,16 @@ struct Ring {
     glass: Glass,
     carrier: Carrier,
     axle: ContainerVisual,
+    /// All that blurs together once the other wheel is open.
+    stage: ContainerVisual,
     dial: ContainerVisual,
+    /// The light on the row that is pointed at, and whether it is seen.
+    mark: Layer,
+    marked: bool,
     /// `rot`: how far it has turned; `a`: where the pointer is; `k`: whether what is near it grows.
     props: CompositionPropertySet,
     /// What every place on it does by itself; only the angle differs.
-    up: ExpressionAnimation,
+    way: ExpressionAnimation,
     lens: ExpressionAnimation,
     dim: ExpressionAnimation,
     rot: Animated,
@@ -196,26 +246,29 @@ impl Ring {
         for n in [h!("rot"), h!("a"), h!("k")] {
             props.InsertScalar(n, 0.0)?;
         }
-        let (axle, dial) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
-        let turn = c.CreateExpressionAnimationWithExpression(h!("w.rot"))?;
-        turn.SetReferenceParameter(h!("w"), &props)?;
-        dial.StartAnimation(h!("RotationAngleInDegrees"), &turn)?;
-        axle.Children()?.InsertAtTop(&dial)?;
+        let (axle, stage, dial) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        axle.Children()?.InsertAtTop(&stage)?;
+        let mark = gfx.layer()?;
+        mark.paint(ROW.0, ROW.1, s, |p| p.fill(p.area(), 16.0, look.pal.raised))?;
+        mark.visual.SetOpacity(0.0)?;
+        stage.Children()?.InsertAtTop(&mark.visual)?;
+        stage.Children()?.InsertAtTop(&dial)?;
         let pin = gfx.layer()?;
-        pin.paint(11.0, 4.0, s, |p| p.fill(p.area(), 2.0, look.pal.accent))?;
-        pin.visual.SetOffset(Vector3 { X: (d.disc - 15.0) * s, Y: -2.0 * s, Z: 0.0 })?;
-        pin.visual.SetCenterPoint(Vector3 { X: 11.0 * s, Y: 2.0 * s, Z: 0.0 })?;
-        axle.Children()?.InsertAtTop(&pin.visual)?;
+        pin.paint(8.0, 4.0, s, |p| p.fill(p.area(), 2.0, look.pal.accent))?;
+        pin.visual.SetOffset(Vector3 { X: (CORE + 2.0) * s, Y: -2.0 * s, Z: 0.0 })?;
+        pin.visual.SetCenterPoint(Vector3 { X: 0.0, Y: 2.0 * s, Z: 0.0 })?;
+        stage.Children()?.InsertAtTop(&pin.visual)?;
         glass.content.Children()?.InsertAtTop(&axle)?;
-        // Upright, however far the wheel has turned.
-        let up = c.CreateExpressionAnimationWithExpression(h!("-w.rot"))?;
-        up.SetReferenceParameter(h!("w"), &props)?;
+        let way = c.CreateExpressionAnimationWithExpression(h!("Vector3(x * Cos(ToRadians(o + w.rot)) - q, y * Sin(ToRadians(o + w.rot)) - q, 0)"))?;
+        way.SetReferenceParameter(h!("w"), &props)?;
+        way.SetScalarParameter(h!("x"), d.ring * s)?;
+        way.SetScalarParameter(h!("y"), d.tall * s)?;
         // The lens of Smooth's bar, bent into a circle.
         const NEAR: &str = "Max(0, 1 - Abs(o + w.rot - w.a) / r)";
         let grown = format!("b * (1 - 0.2 * Min(1, Abs(o + w.rot) / z)) * (1 + w.k * m * {NEAR} * {NEAR} * (3 - 2 * {NEAR}))");
         let lens = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3({grown}, {grown}, 1)")))?;
         lens.SetReferenceParameter(h!("w"), &props)?;
-        for (n, v) in [(h!("r"), (92.0 / d.ring).to_degrees()), (h!("m"), look.growth - 1.0), (h!("b"), 1.0 / look.growth), (h!("z"), d.sight)] {
+        for (n, v) in [(h!("r"), (92.0 / d.tall).to_degrees()), (h!("m"), look.growth - 1.0), (h!("b"), 1.0 / look.growth), (h!("z"), d.sight)] {
             lens.SetScalarParameter(n, v)?;
         }
         // Towards both ends they go softly, so that nothing is ever cut off.
@@ -223,23 +276,55 @@ impl Ring {
         dim.SetReferenceParameter(h!("w"), &props)?;
         dim.SetScalarParameter(h!("z"), d.sight)?;
         dim.SetScalarParameter(h!("f"), FADE * d.step)?;
-        Ok(Ring { d, glass, carrier, axle, dial, props, up, lens, dim, rot: Animated::new(0.0), slots: BTreeMap::new(), page: Page::default(), pin })
+        Ok(Ring { d, glass, carrier, axle, stage, dial, mark, marked: false, props, way, lens, dim, rot: Animated::new(0.0), slots: BTreeMap::new(), page: Page::default(), pin })
+    }
+    fn index(&self, k: i64) -> Option<usize> {
+        self.page.at(k, self.d.shown())
     }
     fn entry(&self, k: i64) -> Option<&Entry> {
-        self.page.all.get(at(k, self.page.all.len())?)
+        self.page.all.get(self.index(k)?)
     }
     fn part(&self, k: i64) -> &'static str {
         at(k, self.page.all.len()).and_then(|i| self.page.parts.get(self.page.part(i))).map_or("", |p| p.1)
     }
-    /// Whether a part begins here. On a wheel of one part that tells where it begins at all.
-    fn begins(&self, k: i64) -> bool {
-        self.page.all.len() > 1 && at(k, self.page.all.len()).is_some_and(|i| self.page.parts.iter().any(|p| p.0 == i))
+    /// The part that begins here. On a wheel of one part that tells where it begins at all.
+    fn begins(&self, k: i64) -> Option<&'static str> {
+        let i = self.index(k)?;
+        self.page.parts.iter().find(|p| p.0 == i && self.page.all.len() > 1).map(|p| p.1)
+    }
+    /// Shows something else, from its beginning.
+    fn put(&mut self, page: Page) -> f32 {
+        self.page = page;
+        self.first()
+    }
+    /// How far it is turned at its beginning.
+    fn first(&self) -> f32 {
+        -self.page.start(self.d.shown()) as f32 * self.d.step
+    }
+    /// As far as it can be turned: a short one not at all beyond its ends.
+    fn bound(&self, rot: f32) -> f32 {
+        match self.page.short(self.d.shown()) {
+            Some(r) if r.end > r.start => rot.clamp(-(r.end - 1) as f32 * self.d.step, -r.start as f32 * self.d.step),
+            _ => rot,
+        }
+    }
+    /// Lights up a row, or none.
+    fn light(&mut self, k: Option<i64>, s: f32, look: &Look) -> Result<()> {
+        let m = look.motion;
+        if let Some(k) = k {
+            let (x, y) = self.d.spot(self.angle(k));
+            parts::glide(&self.mark.visual, ((x - LEFT) * s).round(), ((y - ROW.1 / 2.0) * s).round(), m.follow().filter(|_| self.marked))?;
+        }
+        if std::mem::replace(&mut self.marked, k.is_some()) != k.is_some() {
+            fade(&self.mark.visual, None, if k.is_some() { 1.0 } else { 0.0 }, m.content_in(), Duration::ZERO)?;
+        }
+        Ok(())
     }
     fn ahead(&self) -> i64 {
         (-self.rot.target() / self.d.step).round() as i64
     }
     fn place(&self, y: f32, s: f32) -> Shape {
-        Shape { rect: rect(AXLE - self.d.disc, y - self.d.disc, 2.0 * self.d.disc, 2.0 * self.d.disc).scale(s), radius: self.d.disc * s }
+        Shape { rect: rect(AXLE + ASIDE - self.d.disc, y - self.d.disc, 2.0 * self.d.disc, 2.0 * self.d.disc).scale(s), radius: self.d.disc * s }
     }
     /// Where a place is once the wheel has come to rest.
     fn angle(&self, k: i64) -> f32 {
@@ -293,6 +378,8 @@ struct Wheel {
     feel: Option<(Instant, f32)>,
     filling: bool,
     rings: [Ring; 2],
+    /// Carries what is in the middle, which keeps its size when the wheel around it shrinks.
+    middle_: ContainerVisual,
     hub: Layer,
     /// Words need denser glass than the pictures around them.
     cup: Layer,
@@ -306,7 +393,11 @@ struct Wheel {
     label: Glass,
     words: Layer,
     /// What they say now.
-    said: (String, String),
+    said: (String, String, &'static str),
+    /// What else can be done is told by now.
+    hint: bool,
+    /// A favourite has just come or gone: the wheel shows it, even while it is used.
+    chosen: bool,
     sky: ContainerVisual,
     /// The pictures on it, and where their icons are.
     copies: Vec<(ContainerVisual, Rect)>,
@@ -324,6 +415,8 @@ struct Wheel {
     asked: std::collections::HashSet<String>,
     y: f32,
     open: bool,
+    /// What the first wheel shows.
+    tab: Place,
     /// Which wheel is on top.
     top: usize,
     /// What the second one shows, how that was come to, and how far each was turned.
@@ -437,8 +530,8 @@ impl Wheel {
     /// Which part takes the pointer: a line along the edge, or the wheel.
     fn mask(&self) {
         let part = if self.open {
-            let ((x, y), r) = (self.centre(), DIMS[self.top].disc + 2.0);
-            Some(Part::circle(self.px(x), self.px(y), self.px(r)))
+            let ((x, y), r) = (self.centre(), WHEEL_.disc + 2.0);
+            Some(Part::circle(self.px(x + ASIDE), self.px(y), self.px(r)))
         } else if self.paused || desk::full_screen() {
             None
         } else {
@@ -448,11 +541,41 @@ impl Wheel {
         };
         self.hand.reach(part, self.open);
     }
+    /// `calm`: nothing has happened for a while, so all of it must have come to rest.
+    #[cfg(feature = "shots")]
+    fn note(&self, calm: usize) {
+        use std::io::Write;
+        let g = &self.rings[self.top];
+        let mut bad = vec![];
+        let mut must = |ok: bool, what: &str| if !ok { bad.push(what.to_string()) };
+        must((self.top == 1) != self.path.is_empty() || !self.open, "path");
+        must(self.open || self.grab.is_none() && self.down.is_none() && self.spot == Spot::None, "held while closed");
+        must(self.rings.iter().all(|g| g.slots.len() < 60), "too many rows");
+        must(self.rings.iter().all(|g| g.rot.target().is_finite()), "lost");
+        must(self.lights.len() < 200, "lights");
+        must(g.bound(g.rot.target()) == g.rot.target() || self.grab.is_some(), "beyond its end");
+        if calm == 1 && self.open && self.grab.is_none() {
+            must((g.rot.target() / g.d.step).fract().abs() < 0.001, "between two rows");
+            for k in in_sight(&g.d, g.rot.target(), g.rot.target()) {
+                must(g.entry(k).is_some() == g.slots.contains_key(&k), &format!("row {k}"));
+                must(g.slots.get(&k).is_none_or(|s| g.entry(k).is_some_and(|e| e.same(&s.entry))), &format!("another in row {k}"));
+            }
+        }
+        if let Spot::At(k) = self.spot {
+            must(g.entry(k).is_some() && g.marked, "light");
+        } else {
+            must(!g.marked, "light on nothing");
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(sys::home().join("state.log")) {
+            let ahead = g.entry(g.ahead()).map_or("-".into(), |e| e.name().to_string());
+            let _ = writeln!(f, "{}open {} top {} {} {:?} deep {} icons {:?} rows {} ahead {} of {} ({ahead}) turns bad {}", if bad.is_empty() { String::new() } else { format!("BAD {bad:?} ") }, self.open, self.top, self.tab.title(), self.spot, self.path.len(), self.icons, g.slots.len(), g.ahead(), g.page.all.len(), self.bad);
+        }
+    }
     /// Out of the way at once, however far it had come and whatever still works.
     fn abandon(&mut self) {
         self.open = false;
         (self.grab, self.down, self.feel, self.spot) = (None, None, None, Spot::None);
-        for t in [T_NEAR, T_OPEN, T_SURE, T_LAUNCH] {
+        for t in [T_NEAR, T_OPEN, T_SURE, T_LAUNCH, T_CARD, T_HINT] {
             self.stop(t);
         }
         unsafe {
@@ -480,7 +603,7 @@ impl Wheel {
             self.pointer = c;
             self.let_go();
         }
-        let far = (c.x as f32 / self.scale - AXLE).hypot(c.y as f32 / self.scale - self.y) > DIMS[self.top].disc + 4.0;
+        let far = !WHEEL_.holds(c.x as f32 / self.scale - AXLE, c.y as f32 / self.scale - self.y, 4.0);
         // `T_NEAR` had its time by now, unless it was never started.
         if far && self.grab.is_none() && self.away.is_some_and(|t| t.elapsed() > self.times.stay + Duration::from_millis(1700)) {
             return self.close();
@@ -532,7 +655,7 @@ impl Wheel {
         if held >= long {
             self.stop(T_OPEN);
             self.feel = None;
-            self.y = self.fit(y / self.scale, &INNER);
+            self.y = self.fit(y / self.scale, &WHEEL_);
             if let Err(e) = self.open() {
                 // Half open it would only be in the way.
                 self.abandon();
@@ -579,24 +702,27 @@ impl Wheel {
         self.back.visual.SetIsVisible(false)?;
         self.paint_hub()?;
         self.become_sign(false, false)?;
-        self.rings[0].page = self.library.page(Place::Desktop, sys::now());
-        let left = self.left.take().filter(|l| l.2.elapsed() < SLIP);
-        // It starts with what was used last straight ahead, as large as if it were pointed at.
-        self.lay_out(0, left.as_ref().map_or(0.0, |l| l.1))?;
+        // What was in there may be gone by now.
+        let left = self.left.take().filter(|l| l.2.elapsed() < SLIP && l.0.last().is_none_or(|p| !self.library.page(p.0, sys::now()).all.is_empty()));
+        if left.is_none() {
+            self.tab = Place::Desktop;
+        }
+        self.paint_signs()?;
+        let page = self.library.page(self.tab, sys::now());
+        // It starts with what was used last straight ahead and the favourites right above.
+        let first = self.rings[0].put(page);
+        self.lay_out(0, left.as_ref().map_or(first, |l| l.1))?;
         // The same way out of the edge as the bar, from right under the pointer.
         self.rings[0].carrier.enter(Away { x: -76.0 * self.scale, y: 0.0, scale: 0.30 }, m.emerge(1.0), Duration::ZERO, m.content_out())?;
-        match left {
-            Some((path, ..)) => {
-                let rot = path.last().map_or(0.0, |p| p.1);
-                self.path = path;
-                self.around(rot, None, false)?;
-            }
-            None => self.point_at(Spot::At(0))?,
+        if let Some((path, ..)) = left.filter(|l| !l.0.is_empty()) {
+            let rot = path.last().map(|p| p.1);
+            self.path = path;
+            self.around(rot, false)?;
         }
         self.used = Instant::now();
         // Nobody may be there any more by the time it opens.
         let (x, y) = self.here();
-        if (x - AXLE).hypot(y - self.y) > INNER.disc {
+        if !WHEEL_.holds(x - AXLE, y - self.y, 0.0) {
             self.timer(T_NEAR, self.times.stay.max(Duration::from_millis(1500)));
         }
         Ok(())
@@ -611,15 +737,20 @@ impl Wheel {
         }
         g.glass.move_to(g.place(y, s), None)?;
         g.glass.show()?;
+        // When it shrinks its middle comes to lie on the axle.
+        g.glass.root.SetCenterPoint(Vector3 { X: (AXLE - ASIDE * SHRUNK / (1.0 - SHRUNK)) * s, Y: y * s, Z: 0.0 })?;
         parts::glide(&g.axle, AXLE * s, y * s, None)?;
+        if i == 0 {
+            parts::glide(&self.middle_, AXLE * s, y * s, None)?;
+        }
+        g.light(None, s, &self.look)?;
+        let rot = g.bound(rot);
         g.rot.set(rot);
         put(&g.props, h!("rot"), rot)?;
         put(&g.props, h!("a"), rot)?;
         put(&g.props, h!("k"), if magnify { 1.0 } else { 0.0 })?;
         self.refill(i)?;
-        for (k, slot) in &self.rings[i].slots {
-            self.emerge(i, *k, slot)?;
-        }
+        self.come_out(i)?;
         if i == 0 {
             let m = self.look.motion;
             for (n, (sign, _)) in self.doors.iter().enumerate() {
@@ -629,64 +760,88 @@ impl Wheel {
         }
         Ok(())
     }
+    fn come_out(&self, i: usize) -> Result<()> {
+        self.rings[i].slots.iter().try_for_each(|(k, slot)| self.emerge(i, *k, slot))
+    }
     /// The pictures come out one after another, starting with what is straight ahead or, on a new wheel, at its beginning.
     fn emerge(&self, i: usize, k: i64, slot: &Slot) -> Result<()> {
         let (m, g) = (self.look.motion, &self.rings[i]);
         let first = if g.ahead().abs() <= 4 { 0 } else { g.ahead() };
-        let far = ((k - first) as f32 * g.d.step).abs().to_radians() * g.d.ring;
+        // Its name right behind it.
+        let late = m.wave((k - first).abs() as f32 * 90.0 + 60.0);
+        fade(&slot.name.visual, Some(0.0), 1.0, m.content_in(), late)?;
+        if let Some((h, _)) = &slot.head {
+            fade(&h.Children()?.into_iter().next().ok_or_else(Error::empty)?, Some(0.0), 1.0, m.content_in(), late)?;
+        }
+        let far = ((k - first) as f32 * g.d.step).abs().to_radians() * g.d.tall;
         let (after, on) = (m.wave(far * 2.2), m.emerge((1.0 - far / 400.0).max(0.0)));
         let (x, y) = polar(g.angle(k), -30.0 * self.scale);
         go(&slot.pic, h!("Offset.X"), on.map(|_| x), 0.0, on, after)?;
         go(&slot.pic, h!("Offset.Y"), on.map(|_| y), 0.0, on, after)?;
         scale(&slot.pic, on.map(|_| 0.3), 1.0, on, after)
     }
-    /// Through a door: what is behind it opens on the wheel around the first, beginning where it was clicked.
-    fn dive(&mut self, k: i64, place: Place) -> Result<()> {
+    /// Through a door: what is behind it opens on the wheel behind the first.
+    fn dive(&mut self, place: Place) -> Result<()> {
         let _t = Timed("dive");
-        let page = self.library.page(place, sys::now());
-        if page.all.is_empty() {
+        if self.library.page(place, sys::now()).all.is_empty() {
             return Ok(());
         }
-        // From one of the signs it always begins straight ahead, from a kind of file where that was clicked.
-        let (deeper, step) = (self.top == 1, self.rings[1].d.step);
-        let from = if deeper { (self.rings[1].angle(k) / step).round().clamp(-2.0, 2.0) * step } else { 0.0 };
+        let deeper = self.top == 1;
         if let Some(p) = self.path.last_mut() {
             p.1 = self.rings[1].rot.target();
         }
-        self.path.push((place, from));
-        self.around(from, Some(0), deeper)
+        self.path.push((place, 0.0));
+        self.around(None, deeper)
     }
-    /// Shows the end of the path on the second wheel, turned to `rot`, and points at one place or at what is straight ahead.
-    fn around(&mut self, rot: f32, at: Option<i64>, there: bool) -> Result<()> {
+    /// Shows the end of the path on the second wheel, from its beginning or turned to `rot`.
+    fn around(&mut self, rot: Option<f32>, there: bool) -> Result<()> {
         let Some(&(place, _)) = self.path.last() else { return Ok(()) };
-        let (m, s) = (self.look.motion, self.scale);
+        let m = self.look.motion;
+        self.point_at(Spot::None)?;
         self.top = 1;
-        self.hold = Instant::now() + Duration::from_millis(350);
+        self.hold = Instant::now() + SECOND;
         self.turned = 0.0;
-        self.rings[1].page = self.library.page(place, sys::now());
+        let page = self.library.page(place, sys::now());
+        let first = self.rings[1].put(page);
         self.stop(T_CLEAR);
-        if !there {
-            // The larger one needs more room above and below; the first moves along.
-            let y = self.fit(self.y, &OUTER);
-            if y != self.y {
-                self.y = y;
-                let g = &self.rings[0];
-                g.glass.move_to(g.place(y, s), m.follow())?;
-                parts::glide(&g.axle, AXLE * s, y * s, m.follow())?;
-            }
-        }
         self.mask();
-        self.lay_out(1, rot)?;
+        self.lay_out(1, rot.unwrap_or(first))?;
         if !there {
-            // It swells out of the rim of the first.
-            self.rings[1].carrier.enter(Away { x: 0.0, y: 0.0, scale: INNER.disc / OUTER.disc }, m.emerge(1.0), Duration::ZERO, m.content_out())?;
+            // It swells out from behind the first, which draws together in its middle.
+            self.rings[1].carrier.enter(Away { x: -ASIDE * self.scale, y: 0.0, scale: SHRUNK }, m.emerge(1.0), Duration::ZERO, m.content_out())?;
+            scale(&self.rings[0].glass.root, None, SHRUNK, m.panel(), Duration::ZERO)?;
             self.frost.SetIsVisible(true)?;
             fade(&self.frost, Some(0.0), 1.0, m.content_in(), Duration::ZERO)?;
-            self.grow(0, false)?;
             self.become_sign(true, true)?;
         }
-        self.spot = Spot::None;
-        self.point_at(Spot::At(at.unwrap_or(self.straight_ahead())))
+        self.paint_back()?;
+        self.point_here()
+    }
+    /// Shows something else on the first wheel.
+    fn turn_to(&mut self, place: Place) -> Result<()> {
+        if place == self.tab && self.rings[0].rot.target() == self.rings[0].first() {
+            return Ok(());
+        }
+        self.point_at(Spot::None)?;
+        self.tab = place;
+        self.hold = Instant::now() + Duration::from_millis(200);
+        self.turned = 0.0;
+        self.paint_signs()?;
+        let page = self.library.page(place, sys::now());
+        let rot = self.rings[0].put(page);
+        self.rings[0].clear();
+        let g = &mut self.rings[0];
+        g.rot.set(rot);
+        put(&g.props, h!("rot"), rot)?;
+        self.refill(0)?;
+        self.come_out(0)?;
+        self.point_here()
+    }
+    /// Points at whatever is under the pointer by now.
+    fn point_here(&mut self) -> Result<()> {
+        let (x, y) = self.here();
+        let s = self.find(x, y);
+        self.point_at(s)
     }
     /// One step back: to the wheel before, or to the first.
     fn surface(&mut self) -> Result<()> {
@@ -695,22 +850,26 @@ impl Wheel {
         }
         self.path.pop();
         if let Some(p) = self.path.last() {
-            return self.around(p.1, None, true);
+            return self.around(Some(p.1), true);
         }
         let m = self.look.motion;
+        self.point_at(Spot::None)?;
         self.top = 0;
+        // Below the way back is the middle: the second half of a double click is not meant for that.
+        self.hold = Instant::now() + SECOND;
         self.turned = 0.0;
         self.mask();
-        self.rings[1].carrier.leave(Away { x: 0.0, y: 0.0, scale: INNER.disc / OUTER.disc }, m.sink(), Duration::ZERO, m.content_in(), None)?;
+        self.rings[1].carrier.leave(Away { x: -ASIDE * self.scale, y: 0.0, scale: SHRUNK }, m.sink(), Duration::ZERO, m.content_in(), None)?;
+        scale(&self.rings[0].glass.root, None, 1.0, m.panel(), Duration::ZERO)?;
         fade(&self.frost, None, 0.0, m.content_in(), Duration::ZERO)?;
         self.become_sign(false, true)?;
         self.timer(T_CLEAR, m.content_in() + Duration::from_millis(20));
-        self.spot = Spot::None;
-        let (x, y) = self.here();
-        let s = self.find(x, y);
-        self.point_at(if s == Spot::None { Spot::At(self.straight_ahead()) } else { s })
+        self.point_here()
     }
     fn back(&mut self) -> Result<()> {
+        // A hand that still holds this wheel does not turn the next.
+        self.let_go();
+        self.down = None;
         if self.top == 1 { self.surface() } else { self.close() }
     }
     /// The middle of the second wheel: the way back, where one is, and in which part.
@@ -737,18 +896,18 @@ impl Wheel {
         unsafe {
             let _ = UnregisterHotKey(Some(self.input), 1);
         }
-        self.stop(T_NEAR);
-        self.stop(T_SURE);
-        self.spot = Spot::None;
+        for t in [T_NEAR, T_SURE, T_CARD, T_HINT, T_LAUNCH] {
+            self.stop(t);
+        }
+        self.point_at(Spot::None)?;
         self.down = None;
         self.let_go();
         self.hand.let_go();
         if let Some(p) = self.path.last_mut() {
             p.1 = self.rings[1].rot.target();
         }
-        self.left = Some((std::mem::take(&mut self.path), self.rings[0].rot.target(), Instant::now())).filter(|l| !l.0.is_empty());
+        self.left = Some((std::mem::take(&mut self.path), self.rings[0].rot.target(), Instant::now())).filter(|l| !l.0.is_empty() || self.tab != Place::Desktop);
         self.mask();
-        self.label.pop_out(m.content_out())?;
         for g in &self.rings[..=self.top] {
             g.carrier.leave(Away { x: -76.0 * self.scale, y: 0.0, scale: 0.72 }, m.sink(), Duration::ZERO, m.sinking(), m.run_up(1.0))?;
         }
@@ -795,9 +954,9 @@ impl Wheel {
             g.clear();
             return Ok(());
         }
-        g.page = self.library.page(Place::Desktop, sys::now());
-        g.rot.set(0.0);
-        put(&g.props, h!("rot"), 0.0)?;
+        let rot = g.put(self.library.page(Place::Desktop, sys::now()));
+        g.rot.set(rot);
+        put(&g.props, h!("rot"), rot)?;
         self.refill(0)?;
         self.pics.values().for_each(|b| b.release());
         Ok(())
@@ -816,13 +975,13 @@ impl Wheel {
     fn refill(&mut self, i: usize) -> Result<()> {
         let g = &self.rings[i];
         let want = in_sight(&g.d, g.rot.value(Instant::now()), g.rot.target());
-        let gone: Vec<i64> = g.slots.iter().filter(|(k, s)| !want.contains(k) || s.line.is_some() != g.begins(**k) || !g.entry(**k).is_some_and(|e| e.same(&s.entry))).map(|x| *x.0).collect();
+        let gone: Vec<i64> = g.slots.iter().filter(|(k, s)| !want.contains(k) || s.head.as_ref().map(|h| h.1) != g.begins(**k) || !g.entry(**k).is_some_and(|e| e.same(&s.entry))).map(|x| *x.0).collect();
         for k in gone {
             if let Some(s) = self.rings[i].slots.remove(&k) {
                 let on = self.rings[i].dial.Children()?;
                 on.Remove(&s.holder)?;
-                if let Some(l) = s.line {
-                    on.Remove(&l.visual)?;
+                if let Some((h, _)) = s.head {
+                    on.Remove(&h)?;
                 }
             }
         }
@@ -840,6 +999,23 @@ impl Wheel {
             self.paint(&slot)?;
             self.rings[i].slots.insert(k, slot);
         }
+        // A picture that did not come the last time is asked for once more; whatever is under way is not.
+        let without: Vec<(String, String)> = self.rings[i].slots.values().filter_map(|s| s.entry.looks()).filter(|l| !self.pics.contains_key(&l.0)).collect();
+        for (looks, from) in without {
+            self.want(looks, from, side);
+        }
+        // Letters are only sharp on whole pixels. Where the wheel comes to rest is known, so they make up for the difference.
+        let (g, s, half) = (&self.rings[i], self.scale, (PIC * self.look.growth * self.scale).round() / 2.0);
+        for (k, slot) in &g.slots {
+            let whole = |v: f32, by: f32| (v * s - half + by).round() - (v * s - half);
+            let (x, y) = g.d.spot(g.angle(*k));
+            slot.name.visual.SetOffset(Vector3 { X: whole(x, half + BESIDE * s), Y: whole(y, half - 10.0 * s), Z: 0.0 })?;
+            if let Some((h, _)) = &slot.head {
+                let (x, y) = g.d.spot(g.angle(*k) - g.d.step / 2.0);
+                let words = h.Children()?.into_iter().next().ok_or_else(Error::empty)?;
+                words.SetOffset(Vector3 { X: (x * s - 9.0 * s).round() - x * s, Y: (y * s - 8.0 * s).round() - y * s, Z: 0.0 })?;
+            }
+        }
         Ok(())
     }
     fn want(&mut self, name: String, path: String, size: i32) {
@@ -851,41 +1027,55 @@ impl Wheel {
         let (c, g) = (&self.gfx.compositor, &self.rings[i]);
         let side = (PIC * self.look.growth * self.scale).round();
         let half = Vector3 { X: side / 2.0, Y: side / 2.0, Z: 0.0 };
-        let (holder, pic) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
-        for v in [&holder, &pic] {
+        let (holder, grown, pic) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        for v in [&holder, &grown, &pic] {
             v.SetSize(Vector2 { X: side, Y: side })?;
             v.SetCenterPoint(half)?;
         }
         let own = k as f32 * g.d.step;
-        let (x, y) = polar(own, g.d.ring * self.scale);
-        holder.SetOffset(Vector3 { X: x - half.X, Y: y - half.Y, Z: 0.0 })?;
-        holder.StartAnimation(h!("RotationAngleInDegrees"), &g.up)?;
+        g.way.SetScalarParameter(h!("o"), own)?;
+        g.way.SetScalarParameter(h!("q"), half.X)?;
+        holder.StartAnimation(h!("Offset"), &g.way)?;
         g.lens.SetScalarParameter(h!("o"), own)?;
-        holder.StartAnimation(h!("Scale"), &g.lens)?;
+        grown.StartAnimation(h!("Scale"), &g.lens)?;
         g.dim.SetScalarParameter(h!("o"), own)?;
         holder.StartAnimation(h!("Opacity"), &g.dim)?;
-        let layer = self.gfx.layer()?;
+        let (layer, name) = (self.gfx.layer()?, self.gfx.layer()?);
         pic.Children()?.InsertAtTop(&layer.visual)?;
-        holder.Children()?.InsertAtTop(&pic)?;
+        grown.Children()?.InsertAtTop(&pic)?;
+        holder.Children()?.InsertAtTop(&grown)?;
+        holder.Children()?.InsertAtTop(&name.visual)?;
+        let s = self.scale;
         g.dial.Children()?.InsertAtTop(&holder)?;
-        // It lies on the wheel like a spoke, half a step before: a breath of a line, no more.
-        let line = if g.begins(k) { Some(self.gfx.layer()?) } else { None };
-        if let Some(l) = &line {
-            let (s, col) = (self.scale, self.look.pal.text.alpha(0.26));
-            l.paint(18.0, 1.5, s, |p| p.fill(p.area(), 0.75, col))?;
-            let turn = own - g.d.step / 2.0;
-            let (x, y) = polar(turn, g.d.ring * s);
-            l.visual.SetOffset(Vector3 { X: x - 9.0 * s, Y: y - 0.75 * s, Z: 0.0 })?;
-            l.visual.SetCenterPoint(Vector3 { X: 9.0 * s, Y: 0.75 * s, Z: 0.0 })?;
-            l.visual.SetRotationAngleInDegrees(turn)?;
-            g.dim.SetScalarParameter(h!("o"), turn)?;
-            l.visual.StartAnimation(h!("Opacity"), &g.dim)?;
-            g.dial.Children()?.InsertAtBottom(&l.visual)?;
-        }
-        Ok(Slot { line, holder, pic, layer, entry })
+        // Between two rows: a breath of a line below the pictures, and what comes next beside it.
+        let head = match g.begins(k) {
+            None => None,
+            Some(title) => {
+                let (h, l) = (c.CreateContainerVisual()?, self.gfx.layer()?);
+                let pal = self.look.pal;
+                l.paint(BESIDE + 9.0 + NAME, 16.0, s, |p| {
+                    p.fill(rect(0.0, 7.25, 18.0, 1.5), 0.75, pal.accent.alpha(0.8));
+                    p.text(title, rect(BESIDE + 9.0, 0.0, NAME, 16.0), TextStyle { size: 11.0, weight: 600, align: Align::Left, color: pal.dim, wrap: false });
+                })?;
+                h.Children()?.InsertAtTop(&l.visual)?;
+                let turn = own - g.d.step / 2.0;
+                g.way.SetScalarParameter(h!("o"), turn)?;
+                g.way.SetScalarParameter(h!("q"), 0.0)?;
+                h.StartAnimation(h!("Offset"), &g.way)?;
+                g.dim.SetScalarParameter(h!("o"), turn)?;
+                // Gone a little before the rows are: at both ends these lie close together.
+                g.dim.SetScalarParameter(h!("z"), g.d.sight - 0.7 * g.d.step)?;
+                h.StartAnimation(h!("Opacity"), &g.dim)?;
+                g.dim.SetScalarParameter(h!("z"), g.d.sight)?;
+                g.dial.Children()?.InsertAtBottom(&h)?;
+                Some((h, title))
+            }
+        };
+        Ok(Slot { head, holder, pic, layer, name, entry })
     }
     fn paint(&self, s: &Slot) -> Result<()> {
         let (side, pal) = (PIC * self.look.growth, &self.look.pal);
+        s.name.paint(NAME, 20.0, self.scale, |p| p.text(s.entry.short(), p.area(), TextStyle { size: 13.0, weight: 500, align: Align::Left, color: pal.text, wrap: false }))?;
         s.layer.paint(side, side, self.scale, |p| {
             if let Entry::Door(to, _) = s.entry {
                 p.circle(side / 2.0, side / 2.0, side / 2.0 - 2.0, pal.track);
@@ -905,7 +1095,7 @@ impl Wheel {
     fn turn(&mut self, by: f32, leap: bool) -> Result<()> {
         let _t = Timed("turn");
         let i = self.top;
-        if self.rings[i].page.all.is_empty() || self.grab.as_ref().is_some_and(|g| g.on) {
+        if self.rings[i].page.all.is_empty() || self.grab.is_some() {
             return Ok(());
         }
         // Fine wheels send parts of a step; the wheel itself always rests on a whole one.
@@ -924,9 +1114,7 @@ impl Wheel {
             g.rot.target() + steps * pace(self.spun.1, g.page.all.len()) * g.d.step
         };
         self.spin(to, !leap)?;
-        let (x, y) = self.here();
-        let s = self.find(x, y);
-        self.point_at(if matches!(s, Spot::At(_)) { s } else { Spot::At(self.straight_ahead()) })
+        self.point_here()
     }
     /// Turns the upper wheel until the place nearest to `to` is straight ahead.
     fn spin(&mut self, to: f32, near: bool) -> Result<()> {
@@ -936,7 +1124,7 @@ impl Wheel {
         let (step, at) = (g.d.step, g.rot.value(now));
         let far = DRAWN * step;
         // A wild spin stays within what can be drawn on the way; a leap begins nearer to its end.
-        let to = ((if near { to.clamp(at - far, at + far) } else { to }) / step).round() * step;
+        let to = g.bound(((if near { to.clamp(at - far, at + far) } else { to }) / step).round() * step);
         if (to - at).abs() > far {
             let from = to - far.copysign(to - at);
             g.rot.set(from);
@@ -964,36 +1152,36 @@ impl Wheel {
         }
         Ok(())
     }
-    fn straight_ahead(&self) -> i64 {
-        self.rings[self.top].ahead()
-    }
     /// The rim follows the hand.
     fn drag(&mut self) -> Result<()> {
-        let ((x, y), (cx, cy), i, now) = (self.here(), self.centre(), self.top, Instant::now());
+        let ((_, y), i, now) = (self.here(), self.top, Instant::now());
         let Some(h) = &mut self.grab else { return Ok(()) };
-        let at = (y - cy).atan2(x - cx).to_degrees();
-        let by = (at - h.at + 540.0).rem_euclid(360.0) - 180.0;
+        // What was taken stays under the hand.
+        let at = WHEEL_.slope(y - self.y);
+        let by = at - h.at;
         let time = (now - h.then).as_secs_f32().max(0.001);
         (h.at, h.then) = (at, now);
         h.way += by;
         h.speed += (by / time - h.speed) * (time / 0.05).min(1.0);
-        if !h.on && h.way.to_radians().abs() * DIMS[i].ring < 7.0 {
+        if !h.on && h.way.to_radians().abs() * WHEEL_.tall < 7.0 {
             return Ok(());
         }
-        h.on = true;
+        let begun = !std::mem::replace(&mut h.on, true);
+        let rot = self.rings[i].bound(h.rot + h.way);
         self.down = None;
-        let rot = h.rot + h.way;
+        if begun {
+            // Nothing is pointed at while the hand turns it.
+            self.point_at(Spot::None)?;
+        }
         let was = self.rings[i].ahead();
         let g = &mut self.rings[i];
         g.rot.set(rot);
         put(&g.props, h!("rot"), rot)?;
-        put_now(&g.props, h!("a"), at)?;
         if g.ahead() != was {
             self.refill(i)?;
             self.tick(was)?;
-            self.name_it()?;
         }
-        Ok(())
+        if i == 1 { self.paint_back() } else { Ok(()) }
     }
     /// Lets the rim go; it runs on for as long as it was thrown. False if it was not turned at all.
     fn let_go(&mut self) -> bool {
@@ -1015,19 +1203,20 @@ impl Wheel {
         let (cx, cy) = self.centre();
         let (dx, dy) = (x - cx, y - cy);
         let (r, g) = (dx.hypot(dy), &self.rings[self.top]);
-        let inside = if self.top == 1 { INNER.disc } else { INNER.ring - 52.0 };
-        if self.top == 1 && r <= inside {
+        if self.top == 1 && r <= CORE {
             Spot::Back
-        } else if r <= HUB + 6.0 {
+        } else if self.top == 0 && r <= HUB + 6.0 {
             Spot::Hub
-        } else if r < inside {
+        } else if r < WITHIN {
             let at = dy.atan2(dx).to_degrees();
-            let n = DOORS.iter().position(|a| (at - a).abs() <= DOORS[2] / 2.0);
+            let n = DOORS.iter().position(|a| (at - a).abs() <= DOORS[2]).filter(|_| self.top == 0);
             n.filter(|n| self.library.doors()[*n].1 > 0).map_or(Spot::None, Spot::Door)
-        } else if r <= g.d.disc && !g.page.all.is_empty() {
-            let k = ((dy.atan2(dx).to_degrees() - g.rot.target()) / g.d.step).round() as i64;
+        } else if g.d.holds(dx, dy, 0.0) {
+            // A row is as wide as the wheel: whoever goes from a picture to its name stays on it.
+            let near = |k: &i64| (g.d.spot(g.angle(*k)).1 - dy).abs();
             // Nobody opens what has already faded.
-            if g.angle(k).abs() < g.d.sight - g.d.step * 0.5 { Spot::At(k) } else { Spot::None }
+            let seen = in_sight(&g.d, g.rot.target(), g.rot.target()).filter(|k| g.angle(*k).abs() < g.d.sight - g.d.step * 0.5 && g.entry(*k).is_some());
+            seen.min_by(|a, b| near(a).total_cmp(&near(b))).filter(|k| near(k) < 42.0).map_or(Spot::None, Spot::At)
         } else {
             Spot::None
         }
@@ -1040,15 +1229,12 @@ impl Wheel {
             }
         }
         let (x, y) = self.here();
-        let (cx, cy) = self.centre();
         let spot = self.find(x, y);
         if let Spot::At(_) = spot {
-            put_now(&self.rings[self.top].props, h!("a"), (y - cy).atan2(x - cx).to_degrees())?;
+            let g = &self.rings[self.top];
+            put_now(&g.props, h!("a"), g.d.slope(y - self.y))?;
         }
-        if spot != Spot::None || matches!(self.spot, Spot::Hub | Spot::Back | Spot::Door(_)) {
-            self.point_at(spot)?;
-        }
-        Ok(())
+        self.point_at(spot)
     }
     fn grow(&self, i: usize, on: bool) -> Result<()> {
         let a = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
@@ -1058,6 +1244,10 @@ impl Wheel {
     }
     fn point_at(&mut self, spot: Spot) -> Result<()> {
         if spot == self.spot {
+            // The same row may be somewhere else by now.
+            if let Spot::At(k) = spot {
+                self.rings[self.top].light(Some(k), self.scale, &self.look)?;
+            }
             return Ok(());
         }
         let was = std::mem::replace(&mut self.spot, spot);
@@ -1072,53 +1262,77 @@ impl Wheel {
         }
         for (s, on) in [(was, 0.0), (spot, 1.0)] {
             if let Spot::Door(n) = s {
-                fade(&self.doors[n].1.visual, None, on, self.look.motion.content_in(), Duration::ZERO)?;
-                scale(&self.doors[n].0.visual, None, 1.0 + 0.14 * on, self.look.motion.follow(), Duration::ZERO)?;
+                let here = self.library.doors()[n].0 == self.tab;
+                fade(&self.doors[n].1.visual, None, if here { 1.0 } else { on * 0.6 }, self.look.motion.content_in(), Duration::ZERO)?;
+                scale(&self.doors[n].0.visual, None, 1.0 + 0.08 * on, self.look.motion.follow(), Duration::ZERO)?;
             }
         }
-        self.grow(self.top, matches!(spot, Spot::At(_)))?;
-        self.name_it()
-    }
-    /// The words beside what is pointed at. They follow the rim of the wheel.
-    fn name_it(&mut self) -> Result<()> {
+        let row = if let Spot::At(k) = spot { Some(k) } else { None };
+        self.rings[self.top].light(row, self.scale, &self.look)?;
+        self.grow(self.top, row.is_some())?;
         if self.top == 1 {
             self.paint_back()?;
         }
+        // Everything has its name beside it. More is told to whoever stays, and then at once about whatever comes next.
+        self.stop(T_HINT);
+        self.hint = false;
+        if matches!(spot, Spot::None | Spot::Door(_)) {
+            self.stop(T_CARD);
+            return self.label.pop_out(self.look.motion.content_out());
+        }
+        if !self.label.visible() {
+            self.timer(T_CARD, CARD);
+            return Ok(());
+        }
+        self.name_it()
+    }
+    /// What there is to know about what is pointed at, beside the wheel.
+    fn name_it(&mut self) -> Result<()> {
+        self.stop(T_CARD);
         let g = &self.rings[self.top];
-        let (name, about, angle) = match self.spot {
-            Spot::None => return self.label.pop_out(self.look.motion.content_out()),
+        let (name, about, hint, y) = match self.spot {
+            Spot::None | Spot::Door(_) => return Ok(()),
             Spot::Back => {
-                let to = self.path.iter().rev().nth(1).map_or(Place::Desktop, |p| p.0).title();
-                (format!("Back to {to}"), "Scroll here to jump from part to part".into(), 0.0)
+                let to = self.path.iter().rev().nth(1).map_or(self.tab, |p| p.0).title();
+                (format!("Back to {to}"), "Scroll here to jump from part to part".into(), "", 0.0)
             }
             Spot::Hub => {
                 let n = self.desk.as_ref().map_or(0, |d| d.items.len());
-                (if self.icons == Icons::Away { "Show desktop icons" } else { "Hide desktop icons" }.to_string(), if n == 1 { "1 item".into() } else { format!("{n} items") }, 0.0)
+                (if self.icons == Icons::Away { "Show desktop icons" } else { "Hide desktop icons" }.to_string(), if n == 1 { "1 item".into() } else { format!("{n} items") }, "", 0.0)
             }
-            Spot::Door(n) => {
-                let (to, many) = self.library.doors()[n];
-                (to.title().to_string(), Entry::Door(to, many).about(0), DOORS[n] * 0.5)
+            Spot::At(k) => {
+                let Some(e) = g.entry(k) else { return Ok(()) };
+                let hint = match e {
+                    Entry::Door(..) => "",
+                    _ if self.library.chosen(e) => "Right-click to take it off your favourites",
+                    Entry::File(_) => "Right-click for favourites, middle-click for its folder",
+                    Entry::App(_) => "Right-click to add it to your favourites",
+                };
+                (e.name().to_string(), e.about(sys::now()), hint, g.d.spot(g.angle(k)).1)
             }
-            Spot::At(k) => match g.entry(k) {
-                Some(e) => (e.name().to_string(), e.about(sys::now()), g.angle(k).clamp(-90.0, 90.0)),
-                None => ("Nothing here yet".into(), "Files you open appear on this wheel".into(), 0.0),
-            },
         };
+        if !hint.is_empty() && !self.hint {
+            self.timer(T_HINT, HINT);
+        }
+        let hint = if self.hint { hint } else { "" };
         let (m, s, sh, pal) = (self.look.motion, self.scale, &self.gfx.shared, &self.look.pal);
-        let w = (sh.measure(&name, 13.0, 600, None).0.max(sh.measure(&about, 11.5, 400, None).0).ceil() + 31.0).clamp(96.0, 320.0);
+        let wide = |t: &str, size: f32, weight: u16| sh.measure(t, size, weight, None).0;
+        let w = (wide(&name, 13.0, 600).max(wide(&about, 11.5, 400)).max(wide(hint, 11.5, 400)).ceil() + 31.0).clamp(96.0, 340.0);
         let (cx, cy) = self.centre();
-        let (dx, dy) = polar(angle, g.d.disc);
-        let r = rect(cx + dx.max(g.d.disc * 0.3) + 14.0, cy + dy * 0.92 - 24.0, w, 48.0);
+        let high = if hint.is_empty() { 48.0 } else { 68.0 };
+        let r = rect(cx + g.d.rim(y) + 14.0, cy + y - 24.0, w, high);
         let fresh = !self.label.visible();
         self.label.move_to(Shape { rect: r.scale(s), radius: 16.0 * s }, m.follow().filter(|_| !fresh))?;
-        let same = self.said.0 == name && self.said.1 == about;
+        let same = self.said.0 == name && self.said.1 == about && self.said.2 == hint;
         if !same || self.words.stale() {
-            self.words.paint(320.0, 48.0, s, |p| {
-                let line = |t: &str, y: f32, size: f32, weight: u16, color: Color| p.text(t, rect(15.0, y, w - 28.0, 18.0), TextStyle { size, weight, align: Align::Left, color, wrap: false });
+            self.words.paint(340.0, 68.0, s, |p| {
+                // It lies in the middle of the card, however high that is.
+                let line = |t: &str, y: f32, size: f32, weight: u16, color: Color| p.text(t, rect(15.0, (68.0 - high) / 2.0 + y, w - 28.0, 18.0), TextStyle { size, weight, align: Align::Left, color, wrap: false });
                 line(&name, 6.0, 13.0, 600, pal.text);
                 line(&about, 24.0, 11.5, 400, pal.dim);
+                line(hint, 44.0, 11.5, 400, pal.text.alpha(0.78));
             })?;
-            self.said = (name, about);
+            self.said = (name, about, hint);
         }
         if fresh {
             self.label.pop_in((r.x * s, r.cy() * s), m.popover())
@@ -1138,14 +1352,13 @@ impl Wheel {
             l.visual.SetOffset(Vector3 { X: -SIGN * s, Y: -SIGN * s, Z: 0.0 })?;
             l.visual.SetCenterPoint(Vector3 { X: SIGN * s, Y: SIGN * s, Z: 0.0 })?;
         }
+        let (w, h) = SIGNS;
         for (n, (sign, light)) in self.doors.iter().enumerate() {
-            let (to, many) = self.library.doors()[n];
-            light.paint(SIDE, SIDE, s, |p| p.circle(SIDE / 2.0, SIDE / 2.0, SIDE / 2.0, pal.raised))?;
-            sign.paint(SIDE, SIDE, s, |p| p.icon(to.glyph(), p.area(), 18.0, pal.text.alpha(if many > 0 { 0.82 } else { 0.25 })))?;
+            light.paint(w, h, s, |p| p.fill(p.area(), 14.0, pal.raised))?;
             let (x, y) = polar(DOORS[n], DOOR);
             for l in [light, sign] {
-                l.visual.SetOffset(Vector3 { X: ((x - SIDE / 2.0) * s).round(), Y: ((y - SIDE / 2.0) * s).round(), Z: 0.0 })?;
-                l.visual.SetCenterPoint(Vector3 { X: SIDE / 2.0 * s, Y: SIDE / 2.0 * s, Z: 0.0 })?;
+                l.visual.SetOffset(Vector3 { X: ((x - w / 2.0) * s).round(), Y: ((y - h / 2.0) * s).round(), Z: 0.0 })?;
+                l.visual.SetCenterPoint(Vector3 { X: w / 2.0 * s, Y: h / 2.0 * s, Z: 0.0 })?;
             }
         }
         for d in &self.dots {
@@ -1153,6 +1366,23 @@ impl Wheel {
             d.visual.SetCenterPoint(Vector3 { X: 5.0 * s, Y: 5.0 * s, Z: 0.0 })?;
             // Two of them come to lie at an angle.
             d.visual.SetBorderMode(CompositionBorderMode::Soft)?;
+        }
+        Ok(())
+    }
+    /// The signs around the middle; the one whose things are on the wheel is lit.
+    fn paint_signs(&self) -> Result<()> {
+        let (s, pal, (w, h)) = (self.scale, &self.look.pal, SIGNS);
+        for ((to, many), (sign, light)) in self.library.doors().into_iter().zip(&self.doors) {
+            let here = to == self.tab;
+            let strong = if many > 0 { 1.0 } else { 0.3 };
+            sign.paint(w, h, s, |p| {
+                p.icon(to.glyph(), rect(0.0, 5.0, w, 20.0), 17.0, pal.text.alpha(if here { 1.0 } else { 0.86 * strong }));
+                if here {
+                    p.fill(rect(w / 2.0 - 7.0, h - 5.5, 14.0, 2.5), 1.25, pal.accent);
+                }
+                p.text(to.title(), rect(0.0, 24.0, w, 15.0), TextStyle { size: 11.0, weight: if here { 600 } else { 400 }, align: Align::Center, color: if here { pal.text } else { pal.text.alpha(0.8 * strong) }, wrap: false });
+            })?;
+            fade(&light.visual, None, if here && self.top == 0 { 1.0 } else { 0.0 }, self.look.motion.content_in(), Duration::ZERO)?;
         }
         Ok(())
     }
@@ -1167,14 +1397,7 @@ impl Wheel {
         }
         fade(&self.cup.visual, None, if on { 1.0 } else { 0.0 }, time, Duration::ZERO)?;
         // What is on the first wheel is only a way back now.
-        for v in [self.rings[0].dial.cast::<Visual>()?, self.rings[0].pin.visual.cast()?] {
-            fade(&v, None, if on { 0.3 } else { 1.0 }, time, Duration::ZERO)?;
-        }
-        // They make room for the words.
-        for (sign, light) in &self.doors {
-            fade(&sign.visual, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO)?;
-            fade(&light.visual, None, 0.0, time, Duration::ZERO)?;
-        }
+        fade(&self.rings[0].stage, None, if on { 0.34 } else { 1.0 }, time, Duration::ZERO)?;
         if !on {
             fade(&self.back.visual, None, 0.0, if moving { m.content_out() } else { time }, Duration::ZERO)?;
             return self.dots(None, spring, if moving { m.content_out() / 2 } else { time });
@@ -1217,19 +1440,19 @@ impl Wheel {
         let light = c.alpha((c.a * 3.2).min(0.5));
         let place = match spot {
             Spot::Hub => rect(-HUB, -HUB, 2.0 * HUB, 2.0 * HUB),
-            Spot::Back => rect(-INNER.disc, -INNER.disc, 2.0 * INNER.disc, 2.0 * INNER.disc),
+            Spot::Back => rect(-CORE, -CORE, 2.0 * CORE, 2.0 * CORE),
             Spot::Door(n) => {
                 let (dx, dy) = polar(DOORS[n], DOOR);
-                rect(dx - SIDE / 2.0, dy - SIDE / 2.0, SIDE, SIDE)
+                rect(dx - SIGNS.0 / 2.0, dy - SIGNS.1 / 2.0, SIGNS.0, SIGNS.1)
             }
             Spot::At(k) => {
-                self.grab = Some(Grab { at: (y - self.y).atan2(x - AXLE).to_degrees(), way: 0.0, speed: 0.0, then: Instant::now(), rot: self.rings[self.top].rot.value(Instant::now()), on: false });
+                self.grab = Some(Grab { at: WHEEL_.slope(y - self.y), way: 0.0, speed: 0.0, then: Instant::now(), rot: self.rings[self.top].rot.value(Instant::now()), on: false });
                 if !pretending() {
                     unsafe { SetCapture(self.input) };
                 }
                 let g = &self.rings[self.top];
-                let (dx, dy) = polar(g.angle(k), g.d.ring);
-                rect(dx - 34.0, dy - 34.0, 68.0, 68.0)
+                let (dx, dy) = g.d.spot(g.angle(k));
+                rect(dx - LEFT, dy - ROW.1 / 2.0, ROW.0, ROW.1)
             }
             Spot::None => return Ok(()),
         };
@@ -1237,12 +1460,12 @@ impl Wheel {
             scale(&self.hub.visual, None, 0.92 * HUB / SIGN, m.feedback(), Duration::ZERO)?;
         }
         if !m.bloom().is_zero() {
-            let v = bloom(&self.gfx, place.scale(s), place.w / 2.0 * s, ((x - cx) * s, (y - cy) * s), light, m.bloom())?;
+            let round = if matches!(spot, Spot::Hub | Spot::Back) { place.w / 2.0 } else { 16.0 };
+            let v = bloom(&self.gfx, place.scale(s), round * s, ((x - cx) * s, (y - cy) * s), light, m.bloom())?;
             // Above the middle, below the pictures.
-            let host = self.rings[if spot == Spot::Back { 0 } else { self.top }].axle.clone();
+            let host = if matches!(spot, Spot::Hub | Spot::Back) { self.middle_.clone() } else { self.rings[self.top].axle.clone() };
             match spot {
                 Spot::Hub => host.Children()?.InsertAbove(&v, &self.glow.visual)?,
-                Spot::Back => host.Children()?.InsertAbove(&v, &self.frost)?,
                 _ => host.Children()?.InsertAtBottom(&v)?,
             }
             self.lights.push((host, v));
@@ -1257,28 +1480,36 @@ impl Wheel {
         if self.let_go() {
             self.down = None;
             // Let go beyond the wheel: nobody says that the pointer has left it.
-            if (x - AXLE).hypot(y - self.y) > DIMS[self.top].disc + 2.0 {
+            if !WHEEL_.holds(x - AXLE, y - self.y, 2.0) {
                 self.tracked = false;
                 self.timer(T_NEAR, self.times.stay);
             }
-            return self.point_at(if matches!(spot, Spot::At(_)) { self.find(x, y) } else { Spot::At(self.straight_ahead()) });
+            return self.point_here();
         }
         if self.down.take() != Some(spot) {
             return Ok(());
         }
         match spot {
             Spot::Hub => {
-                if self.icons == Icons::Away { self.fly_out()? } else { self.put_away(true)? }
+                if self.icons == Icons::Away {
+                    self.fly_out()?;
+                    // Some of them lie right below the wheel.
+                    self.hold = Instant::now() + Duration::from_millis(700);
+                    self.timer(T_LAUNCH, self.look.motion.hop());
+                } else {
+                    self.put_away(true)?;
+                    self.hold = Instant::now() + SECOND;
+                }
                 self.spread()?;
                 self.name_it()
             }
             Spot::Back => self.surface(),
-            Spot::Door(n) => self.dive(0, self.library.doors()[n].0),
+            Spot::Door(n) => self.turn_to(self.library.doors()[n].0),
             Spot::At(k) => {
                 let g = &self.rings[self.top];
                 let Some(e) = g.entry(k).cloned() else { return Ok(()) };
                 if let Entry::Door(to, _) = e {
-                    return self.dive(k, to);
+                    return self.dive(to);
                 }
                 if let Some(s) = g.slots.get(&k) {
                     hop(&s.pic.cast()?, (0.0, -15.0 * self.scale), m.hop())?;
@@ -1300,8 +1531,27 @@ impl Wheel {
         }
     }
 
+    /// The right button: a favourite from now on, or no longer. Beside everything that can be one it goes back.
+    fn choose(&mut self) -> Result<()> {
+        // Nothing is chosen while it is held, nor twice in a row: the rows have just moved.
+        if self.grab.is_some() || Instant::now() < self.hold {
+            return Ok(());
+        }
+        let (x, y) = self.here();
+        let Spot::At(k) = self.find(x, y) else { return self.back() };
+        let g = &self.rings[self.top];
+        let (Some(e), Some(slot)) = (g.entry(k).filter(|e| e.write().is_some()).cloned(), g.slots.get(&k)) else { return self.back() };
+        hop(&slot.pic.cast()?, (0.0, -9.0 * self.scale), self.look.motion.hop())?;
+        self.chosen = true;
+        self.hold = Instant::now() + SECOND;
+        let _ = self.ask.send(Ask::Choose(e));
+        Ok(())
+    }
     /// Where the file is that is pointed at. Apps and doors have no folder of yours.
     fn show_it(&mut self) -> Result<()> {
+        if self.grab.is_some() || Instant::now() < self.hold {
+            return Ok(());
+        }
         let (x, y) = self.here();
         let Spot::At(k) = self.find(x, y) else { return Ok(()) };
         let path = match self.rings[self.top].entry(k) {
@@ -1557,9 +1807,25 @@ impl Wheel {
                 News::Files(l) => {
                     self.library = l;
                     // A wheel in use keeps what it shows.
-                    if self.open && self.top == 0 && self.rings[0].rot.target() == 0.0 && self.down.is_none() && Instant::now() >= self.hold {
-                        self.rings[0].page = self.library.page(Place::Desktop, sys::now());
+                    let (asked, first) = (std::mem::take(&mut self.chosen), self.rings[0].first());
+                    let still = self.rings[0].rot.target() == first && self.down.is_none() && Instant::now() >= self.hold;
+                    let page = self.library.page(self.tab, sys::now());
+                    // Nor does another thing slip under a pointer that is about to click.
+                    let kept = if let Spot::At(k) = self.spot { self.rings[0].page.keeps(&page, k, self.rings[0].d.shown()) } else { true };
+                    if self.open && self.top == 0 && self.grab.is_none() && (still && kept || asked && self.tab == Place::Desktop) {
+                        let to = self.rings[0].put(page);
+                        if to != first || !still {
+                            let g = &mut self.rings[0];
+                            g.rot.set(to);
+                            put(&g.props, h!("rot"), to)?;
+                        }
                         self.refill(0)?;
+                        self.paint_signs()?;
+                        self.spot = Spot::None;
+                        self.point_here()?;
+                    } else if asked && self.open {
+                        // Its place is on another wheel, so the card says what has become of it.
+                        self.hint = true;
                         self.name_it()?;
                     }
                     if !self.open && !unsafe { IsWindowVisible(self.show) }.as_bool() {
@@ -1678,6 +1944,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         // As long as the bar waits before it goes.
         WM_MOUSELEAVE => with(|w| {
             w.tracked = false;
+            // Let go somewhere else, it is no click.
+            if w.grab.is_none() && w.down.take() == Some(Spot::Hub) {
+                scale(&w.hub.visual, None, if w.top == 1 { 1.0 } else { HUB / SIGN }, w.look.motion.bounce(), Duration::ZERO)?;
+            }
             if w.open {
                 w.timer(T_NEAR, w.times.stay);
             }
@@ -1693,15 +1963,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }),
         // Over the middle, or with Shift, from part to part.
         WM_MOUSEWHEEL => with(|w| {
-            let ((x, y), (cx, cy)) = (w.here(), w.centre());
-            let leap = wp.0 & 4 != 0 || (x - cx).hypot(y - cy) <= HUB + 6.0;
+            let (x, y) = w.here();
+            let leap = wp.0 & 4 != 0 || matches!(w.find(x, y), Spot::Hub | Spot::Back);
             if w.open { w.turn((wp.0 >> 16) as i16 as f32 / 120.0, leap) } else { Ok(()) }
         }),
         WM_MBUTTONUP => with(|w| {
             w.pointer = point();
             if w.open { w.show_it() } else { Ok(()) }
         }),
-        WM_RBUTTONUP | WM_XBUTTONUP => with(|w| if w.open { w.back() } else { Ok(()) }),
+        WM_RBUTTONUP => with(|w| {
+            w.pointer = point();
+            if w.open { w.choose() } else { Ok(()) }
+        }),
+        WM_XBUTTONUP => with(|w| if w.open { w.back() } else { Ok(()) }),
         WM_CAPTURECHANGED | WM_CANCELMODE => {
             with(|w| {
                 w.let_go();
@@ -1717,6 +1991,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }),
         #[cfg(feature = "shots")]
         STALL => std::thread::sleep(Duration::from_secs(60)),
+        #[cfg(feature = "shots")]
+        STATE => with(|w| {
+            w.note(wp.0);
+            Ok(())
+        }),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_HOTKEY => with(|w| w.back()),
         NEWS => with(|w| w.heard()),
@@ -1730,6 +2009,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             // Not while a hand is on it.
             T_NEAR if w.grab.is_some() => Ok(()),
             T_NEAR => w.close(),
+            T_CARD => w.name_it(),
+            T_HINT => {
+                w.stop(T_HINT);
+                w.hint = true;
+                w.name_it()
+            }
             T_SURE => w.sure(),
             T_REST => w.at_rest(),
             T_LAND => w.land(),
@@ -1912,7 +2197,7 @@ fn session(first: bool) -> Result<bool> {
         // The glow of the bar, turned on its side.
         let touch = Touch::new(&gfx, (150.0 * s, 620.0 * s), look.pal.accent.alpha(0.55))?;
         let style = GlassStyle::new(&gfx, if look.live { Backdrop::Live } else { Backdrop::Solid }, s, if look.pal.dark { 1.0 } else { 0.55 })?;
-        let rings = [Ring::new(&gfx, Dims::of(false, built.1), &look, &style, s, (w as f32, h as f32))?, Ring::new(&gfx, Dims::of(true, built.1), &look, &style, s, (w as f32, h as f32))?];
+        let rings = [Ring::new(&gfx, Dims::of(built.1), &look, &style, s, (w as f32, h as f32))?, Ring::new(&gfx, Dims::of(built.1), &look, &style, s, (w as f32, h as f32))?];
         let label = Glass::new(&gfx, (w as f32, h as f32))?;
         label.style(&style, &look.pal)?;
         label.set_anchor(0.0, 0.5)?;
@@ -1920,12 +2205,15 @@ fn session(first: bool) -> Result<bool> {
         let tied = make()?;
         tied.Children()?.InsertAtTop(&words.visual)?;
         label.content.Children()?.InsertAtTop(&tied)?;
-        label.pin(&tied, 320.0 * s, 48.0 * s)?;
+        label.pin(&tied, 340.0 * s, 68.0 * s)?;
         let corner = Corner::new(&gfx, s, look.pal.accent)?;
         for v in [&sky.cast::<Visual>()?, &corner.visual.cast()?, &touch.visual.cast()?, &rings[1].carrier.visual.cast()?, &rings[0].carrier.visual.cast()?, &label.root.cast()?] {
             root.Children()?.InsertAtTop(v)?;
         }
-        let axle = &rings[0].axle;
+        // Not in the glass of the first wheel, which shrinks around it, but carried along with it.
+        let axle = make()?;
+        rings[0].carrier.visual.Children()?.InsertAtTop(&axle)?;
+        let stage = &rings[0].stage;
         let (hub, cup, glow, back) = (gfx.layer()?, gfx.layer()?, gfx.layer()?, gfx.layer()?);
         glow.visual.SetOpacity(0.0)?;
         cup.visual.SetOpacity(0.0)?;
@@ -1933,12 +2221,11 @@ fn session(first: bool) -> Result<bool> {
         for v in [&hub.visual, &glow.visual] {
             axle.Children()?.InsertAtTop(v)?;
         }
-        let doors = (0..3).map(|_| Ok((gfx.layer()?, gfx.layer()?))).collect::<Result<Vec<_>>>()?;
+        let doors = (0..DOORS.len()).map(|_| Ok((gfx.layer()?, gfx.layer()?))).collect::<Result<Vec<_>>>()?;
         for (sign, light) in &doors {
             light.visual.SetOpacity(0.0)?;
-            // Below the middle: what is above the first wheel once the second is open leaves them out.
-            axle.Children()?.InsertBelow(&sign.visual, &rings[0].pin.visual)?;
-            axle.Children()?.InsertBelow(&light.visual, &sign.visual)?;
+            stage.Children()?.InsertBelow(&sign.visual, &rings[0].pin.visual)?;
+            stage.Children()?.InsertBelow(&light.visual, &sign.visual)?;
         }
         let dots = (0..4).map(|_| gfx.layer()).collect::<Result<Vec<_>>>()?;
         for d in &dots {
@@ -1948,10 +2235,10 @@ fn session(first: bool) -> Result<bool> {
         // so that the way back can be read on it.
         let frost = make()?;
         let src = CompositionEffectSourceParameter::Create(h!("below"))?;
-        let blur = c.CreateEffectFactory(&effect::Effect::blur(src.cast::<windows::Graphics::Effects::IGraphicsEffectSource>()?, 2.6 * s))?.CreateBrush()?;
+        let blur = c.CreateEffectFactory(&effect::Effect::blur(src.cast::<windows::Graphics::Effects::IGraphicsEffectSource>()?, 9.0 * s))?.CreateBrush()?;
         blur.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
         let veil = c.CreateColorBrushWithColor(ui_color(look.pal.solid.alpha(0.34)))?;
-        let r = INNER.disc * s;
+        let r = WHEEL_.disc * s;
         for b in [blur.cast::<CompositionBrush>()?, veil.cast()?] {
             let v = c.CreateSpriteVisual()?;
             v.SetSize(Vector2 { X: 2.0 * r, Y: 2.0 * r })?;
@@ -1959,19 +2246,19 @@ fn session(first: bool) -> Result<bool> {
             frost.Children()?.InsertAtTop(&v)?;
         }
         frost.SetSize(Vector2 { X: 2.0 * r, Y: 2.0 * r })?;
-        frost.SetOffset(Vector3 { X: -r, Y: -r, Z: 0.0 })?;
+        frost.SetOffset(Vector3 { X: ASIDE * s - r, Y: -r, Z: 0.0 })?;
         frost.SetIsVisible(false)?;
         back.visual.SetOffset(Vector3 { X: (-70.0 * s).round(), Y: (-SIGN * s).round(), Z: 0.0 })?;
         // The middle stays clear when the wheel around it blurs.
-        axle.Children()?.InsertAbove(&frost, &rings[0].pin.visual)?;
+        rings[0].axle.Children()?.InsertAbove(&frost, stage)?;
         axle.Children()?.InsertAtTop(&back.visual)?;
 
         let (ask, asks) = channel();
         let (to, news) = channel();
         scout::start(asks, to, input, NEWS);
         let wheel = Wheel {
-            show, input, hand, times: Times::read(), built, bad: 0, edge: if next { (4.0 * s) as i32 } else { 1 }, away: None, gfx, look, scale: s, screen: (w as f32, h as f32), _target: target, touch, corner, feel: None, filling: false, rings, hub, cup, glow, doors, dots, frost, back, label, words, said: Default::default(), sky, copies: vec![], soft: false, leaving: None, fresh: false, tracked: false,
-            library: Library::default(), desk: None, photos: HashMap::new(), begun: !first, pics: HashMap::new(), asked: Default::default(), y: h as f32 / s / 2.0, open: false, top: 0, path: vec![], left: None, grab: None, spun: (Instant::now(), 0), middle: ("", ""), paused: false, spot: Spot::None, down: None, turned: 0.0,
+            show, input, hand, times: Times::read(), built, bad: 0, edge: if next { (4.0 * s) as i32 } else { 1 }, away: None, gfx, look, scale: s, screen: (w as f32, h as f32), _target: target, touch, corner, feel: None, filling: false, rings, middle_: axle, hub, cup, glow, doors, dots, frost, back, label, words, said: Default::default(), hint: false, chosen: false, sky, copies: vec![], soft: false, leaving: None, fresh: false, tracked: false,
+            library: Library::default(), desk: None, photos: HashMap::new(), begun: !first, pics: HashMap::new(), asked: Default::default(), y: h as f32 / s / 2.0, open: false, tab: Place::Desktop, top: 0, path: vec![], left: None, grab: None, spun: (Instant::now(), 0), middle: ("", ""), paused: false, spot: Spot::None, down: None, turned: 0.0,
             icons: Icons::Away, used: Instant::now(), hold: Instant::now(), pointer: POINT::default(), told: false, cleared: false, lights: vec![], ask, news,
         };
         // Known before they are needed the first time.
@@ -2007,14 +2294,14 @@ mod tests {
     }
     #[test]
     fn only_what_can_be_seen_has_a_place() {
-        assert_eq!(in_sight(&INNER, 0.0, 0.0), -4..=4);
-        assert_eq!(in_sight(&INNER, 0.0, -52.0), -4..=6, "all on the way are there");
-        for (outer, count) in [(false, 5), (false, 7), (false, 9), (true, 5), (true, 7), (true, 9)] {
-            let d = Dims::of(outer, count);
+        assert_eq!(in_sight(&WHEEL_, 0.0, 0.0), -4..=4);
+        assert_eq!(in_sight(&WHEEL_, 0.0, -36.0), -4..=6, "all on the way are there");
+        for count in [5, 7, 9] {
+            let d = Dims::of(count);
             // Whatever can still be made out lies fully on the screen.
             let last = d.sight - d.step;
-            assert!(AXLE + polar(last, d.ring).0 - PIC * 0.5 > 0.0, "{outer} {count}");
-            assert_eq!((last / d.step * 2.0).round() as u32 + 1, count + if outer { 2 } else { 0 });
+            assert!(AXLE + d.spot(last).0 - PIC * 0.5 > 0.0, "{count}");
+            assert_eq!((last / d.step * 2.0).round() as u32 + 1, count);
         }
     }
     #[test]
@@ -2024,15 +2311,27 @@ mod tests {
     }
     #[test]
     fn all_of_it_fits_on_the_wheels() {
-        for (outer, inside) in [(false, DOOR + SIDE / 2.0), (true, INNER.disc)] {
-            for count in [5, 7, 9] {
-                let d = Dims::of(outer, count);
-                assert!(d.ring + PIC * 0.7 < d.disc && d.ring - PIC * 0.7 > inside);
-                let gap = d.step.to_radians() * d.ring;
-                assert!(gap > PIC * 1.3, "{gap}");
+        let (w, h) = SIGNS;
+        let sign = |a: f32| polar(a, DOOR);
+        for count in [5, 7, 9] {
+            let d = Dims::of(count);
+            assert_eq!(d.shown(), count as usize);
+            assert!(d.ring - PIC * 0.7 > CORE);
+            let rows: Vec<(f32, f32)> = (-(count as i32) / 2..=count as i32 / 2).map(|k| d.spot(k as f32 * d.step)).collect();
+            for (x, y) in &rows {
+                // The light on a row stays on the glass, and nothing on it touches a sign.
+                assert!(d.holds(x - LEFT + ROW.0 - 5.0, y.abs() + ROW.1 / 2.0 - 5.0, 0.0), "{count} {y}");
+                assert!(DOORS.iter().all(|a| (sign(*a).0 - x).abs() > w / 2.0 + PIC * 0.4 || (sign(*a).1 - y).abs() > h / 2.0 + PIC * 0.4), "{count} {y}");
             }
+            // Names never lie on each other.
+            assert!(rows.windows(2).all(|r| r[1].1 - r[0].1 > 34.0), "{rows:?}");
         }
         // The signs touch neither the middle nor each other.
-        assert!(DOOR - SIDE / 2.0 > HUB + 6.0 && DOORS[2].to_radians() * DOOR > SIDE * 1.4);
+        for i in 0..4 {
+            let (x, y) = sign(DOORS[i]);
+            assert!((x - w / 2.0).max(0.0).hypot((y.abs() - h / 2.0).max(0.0)) > HUB, "{i}");
+            assert!((x + w / 2.0).hypot(y.abs() + h / 2.0) < WITHIN);
+            assert!(i == 0 || y - sign(DOORS[i - 1]).1 > h || (x - sign(DOORS[i - 1]).0).abs() > w);
+        }
     }
 }

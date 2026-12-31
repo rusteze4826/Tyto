@@ -905,11 +905,11 @@ fn desktop(ui: &mut Ui, m: &Model) {
     ui.card(|ui| {
         ui.y += 12.0;
         ui.weigh(&[
-            ("Scroll", "Turns it. Over the centre it jumps from part to part."),
-            ("Click", "Opens what you point at."),
+            ("Scroll", "Turns it, and so does dragging. Over the centre it jumps from part to part."),
+            ("Click", "Opens what you point at. The four signs change what the wheel shows."),
+            ("Right click", "Adds it to your favourites or takes it off. Anywhere else it goes back."),
             ("Middle click", "Shows it in its folder."),
-            ("Right click", "Goes back."),
-            ("Centre", "Lets your desktop icons fly out. The three signs around it lead to recent files, all files and apps."),
+            ("Centre", "Lets your desktop icons fly out. In a folder it leads back."),
         ]);
         ui.y += 5.0;
     });

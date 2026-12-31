@@ -27,6 +27,8 @@ pub enum Ask {
     Open(String),
     /// Shows a file in its folder.
     Show(String),
+    /// A favourite from now on, or no longer.
+    Choose(Entry),
     /// Nothing more for now.
     Home,
 }
@@ -149,6 +151,7 @@ struct Known {
     /// On the desktop, but no file.
     windows: Vec<Lying>,
     used: Used,
+    pins: Vec<Entry>,
     /// What was opened from the wheel, which Windows does not count.
     own: Used,
 }
@@ -160,7 +163,7 @@ impl Known {
             *u = *t.max(u);
         }
         let lying: Vec<Lying> = self.lying.iter().chain(&self.windows).cloned().collect();
-        Library::new(&self.opened, &self.found, self.apps.clone(), &lying, &used, sys::now())
+        Library::new(&self.opened, &self.found, self.apps.clone(), &lying, &used, &self.pins, sys::now())
     }
 }
 struct Scout {
@@ -254,14 +257,14 @@ pub fn start(asks: Receiver<Ask>, news: Sender<News>, window: HWND, call: u32) {
                     continue;
                 }
                 Ask::Files => {
-                    let (last, lying, used) = (opened.read(), files::lying(), files::shortcuts());
+                    let (last, lying, used, pins) = (opened.read(), files::lying(), files::shortcuts(), files::pins());
                     let mut moved = false;
                     if let Ok(mut k) = known.lock() {
                         // Something came or went, so the others may have moved up.
                         moved = looked.is_some() && !k.lying.iter().map(|l| l.0.name()).eq(lying.iter().map(|l| l.0.name()));
                         // Nothing new, nothing to do.
-                        if k.opened != last || k.lying != lying || k.used != used || looked.is_none() {
-                            (k.opened, k.lying, k.used) = (last, lying, used);
+                        if k.opened != last || k.lying != lying || k.used != used || k.pins != pins || looked.is_none() {
+                            (k.opened, k.lying, k.used, k.pins) = (last, lying, used, pins);
                             post.send(News::Files(k.library()));
                         }
                     }
@@ -286,6 +289,14 @@ pub fn start(asks: Receiver<Ask>, news: Sender<News>, window: HWND, call: u32) {
                     }
                     o.s(&path);
                     b'O'
+                }
+                Ask::Choose(e) => {
+                    files::choose(&e);
+                    if let Ok(mut k) = known.lock() {
+                        k.pins = files::pins();
+                        post.send(News::Files(k.library()));
+                    }
+                    continue;
                 }
                 Ask::Show(path) => {
                     o.s(&path);

@@ -382,6 +382,16 @@ pub fn probe() -> i32 {
         for f in files {
             let pcm: Vec<f32> = std::fs::read(&f).unwrap_or_default().chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
             let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            // Every step of what was kept before, once more: 16-bit samples then.
+            if let Some(d) = std::env::var_os("TYTO_ROWS") {
+                if f.extension().is_some_and(|e| e == "pcm") {
+                    let pcm: Vec<f32> = std::fs::read(&f).unwrap_or_default().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
+                    *crate::ear::TRACE.lock().unwrap() = Some(String::new());
+                    crate::ear::hear(&pcm, 48000.0, |_, _| {});
+                    let _ = std::fs::write(std::path::Path::new(&d).join(name + ".csv"), crate::ear::TRACE.lock().unwrap().take().unwrap_or_default());
+                }
+                continue;
+            }
             if std::env::var_os("TYTO_DJ").is_some() {
                 // What each song would be shown with, from every set.
                 for (set, name_) in [(1, "his"), (0, "any"), (2, "race")] {
@@ -439,6 +449,19 @@ pub fn probe() -> i32 {
             }
         }
         let _ = std::fs::write(to, out);
+        return 0;
+    }
+    if let Ok(f) = std::env::var("TYTO_TRACE") {
+        *crate::ear::TRACE.lock().unwrap() = Some(String::new());
+        // Only where somebody has asked for it, to find out by ear what was a drum: the sound itself, on this computer.
+        let kept = std::env::var("TYTO_KEEP").ok();
+        *KEEP.lock().unwrap() = kept.as_ref().map(|_| vec![]);
+        listen(true);
+        std::thread::sleep(Duration::from_secs_f32(std::env::var("TYTO_DJ").ok().and_then(|m| m.parse().ok()).unwrap_or(0.8) * 60.0));
+        if let (Some(to), Some(k)) = (kept, KEEP.lock().unwrap().take()) {
+            let _ = std::fs::write(to, k.iter().flat_map(|v| ((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect::<Vec<u8>>());
+        }
+        let _ = std::fs::write(f, crate::ear::TRACE.lock().unwrap().take().unwrap_or_default());
         return 0;
     }
     listen(true);
@@ -693,6 +716,8 @@ pub fn ways() -> String {
     let players = answer(Manager::RequestAsync()).and_then(|m| m.GetSessions()?.Size());
     format!("from the programs: {first}\nfrom the output: {second}\nplayers Windows knows: {players:?}")
 }
+#[cfg(feature = "shots")]
+static KEEP: std::sync::Mutex<Option<Vec<f32>>> = std::sync::Mutex::new(None);
 fn capture(me: u32, listens: bool) -> Result<()> {
     unsafe {
         let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -726,6 +751,10 @@ fn capture(me: u32, listens: bool) -> Result<()> {
                     ring[at] = if silent { 0.0 } else { together(std::slice::from_raw_parts((p as *const f32).add(i * channels), channels)) };
                     loudest = loudest.max(ring[at].abs());
                     at = (at + 1) % N;
+                }
+                #[cfg(feature = "shots")]
+                if let Some(k) = KEEP.lock().unwrap().as_mut() {
+                    k.extend((1..=n as usize).map(|i| ring[(at + 2 * N - (n as usize).min(N) + i - 1) % N]).take((n as usize).min(N)));
                 }
                 any |= n > 0 && !silent;
                 new += n as usize;

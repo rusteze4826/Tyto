@@ -1,11 +1,13 @@
-//! What the wheels turn through. The first one has what lies on the desktop, what was used lately before the rest. Around its middle three
-//! doors: to the files opened last, to all files by kind, and to the apps. Every wheel is divided the same way, so what is
-//! wanted most often is always at its beginning. Only names and dates are read, never what is in a file, and nothing of it is
-//! written down or leaves this program.
+//! What the wheels turn through. The first one has what lies on the desktop: what was used lately, then the rest, and right above
+//! where it begins the favourites, which stay where they are. Around its middle four signs change what it shows: the desktop,
+//! the files opened last, all files by kind, and the apps. What is wanted most often is always at the beginning. Only names
+//! and dates are read, never what is in a file, and nothing of it leaves this program; written down are only the favourites
+//! somebody has chosen.
 //!
 //! What comes first is decided by use. A kind of file counts for as often as files of it were opened, and an opening counts
 //! half after two weeks; kinds never opened follow by how many there are. A kind without files does not appear.
 use crate::sys;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -158,8 +160,44 @@ impl Entry {
             Entry::Door(p, _) => p.title(),
         }
     }
+    /// Its name as Windows shows it: the picture beside it tells what it is.
+    pub fn short(&self) -> &str {
+        let name = self.name();
+        match self {
+            Entry::File(f) if !f.folder => name.rsplit_once('.').map_or(name, |x| x.0).trim_end_matches('.').trim_end(),
+            _ => name,
+        }
+    }
+    /// What tells it from all others, in small letters.
+    fn id(&self) -> String {
+        match self {
+            Entry::File(f) => f.path.to_lowercase(),
+            Entry::App(a) => a.id.to_lowercase(),
+            Entry::Door(p, _) => p.title().to_lowercase(),
+        }
+    }
+    /// The same thing, or an app and the shortcut to it.
+    fn twin(&self, o: &Entry) -> bool {
+        self.id() == o.id() || matches!((self, o), (Entry::App(a), Entry::App(b)) if a.name.eq_ignore_ascii_case(&b.name))
+    }
+    /// How a favourite is remembered.
+    pub fn write(&self) -> Option<Value> {
+        match self {
+            Entry::File(f) => Some(json!({ "File": &*f.path, "Folder": f.folder })),
+            Entry::App(a) => Some(json!({ "App": a.id, "Name": a.name })),
+            Entry::Door(..) => None,
+        }
+    }
+    pub fn read(v: &Value) -> Option<Entry> {
+        let s = |k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+        if let Some(p) = s("File") {
+            return Some(Entry::File(File { path: p.into(), when: 0, opened: false, folder: crate::state::on(v, "Folder") }));
+        }
+        Some(Entry::App(App { id: s("App")?.into(), name: s("Name")?.into() }))
+    }
     pub fn about(&self, now: u64) -> String {
         match self {
+            Entry::File(f) if f.when == 0 => format!("In {}", f.path.rsplit('\\').nth(1).unwrap_or_default()),
             Entry::File(f) => f.about(now),
             Entry::App(a) if a.id.starts_with("::") => "Part of Windows".into(),
             Entry::App(a) if ["lnk", "url"].contains(&ending(&a.id).as_str()) => "Shortcut".into(),
@@ -197,8 +235,32 @@ pub struct Page {
     pub all: Vec<Entry>,
     /// Where each part begins, and what it is.
     pub parts: Vec<(usize, &'static str)>,
+    /// So many at the end lie before the beginning: seen above it at once, without turning.
+    pub lead: usize,
 }
 impl Page {
+    /// The places it fills when all of it can be seen at once. It does not go round then: nothing is there twice.
+    pub fn short(&self, shown: usize) -> Option<std::ops::Range<i64>> {
+        let (n, lead) = (self.all.len() as i64, self.lead as i64);
+        (n <= shown as i64).then(|| -lead..n - lead)
+    }
+    /// What lies at a place. Places go on for ever in both directions, unless all of it can be seen at once.
+    pub fn at(&self, k: i64, shown: usize) -> Option<usize> {
+        let n = self.all.len() as i64;
+        (n > 0 && self.short(shown).is_none_or(|r| r.contains(&k))).then(|| k.rem_euclid(n) as usize)
+    }
+    /// Whether the same thing is still at that place on a newer page: else a click would open what has just slipped there.
+    pub fn keeps(&self, new: &Page, k: i64, shown: usize) -> bool {
+        self.at(k, shown).is_none_or(|i| new.at(k, shown).is_some_and(|j| new.all[j].same(&self.all[i])))
+    }
+    /// Which place is straight ahead at first. A list is read from the top, so it begins there.
+    pub fn start(&self, shown: usize) -> i64 {
+        match self.short(shown) {
+            Some(r) => (r.start + r.end - 1).div_euclid(2).max(r.start),
+            None if self.lead > 0 => 0,
+            None => (shown as i64 - 1) / 2 - 1,
+        }
+    }
     fn add(&mut self, name: &'static str, l: impl IntoIterator<Item = Entry>) {
         let n = self.all.len();
         self.all.extend(l);
@@ -242,6 +304,8 @@ pub struct Group {
 pub struct Library {
     /// What lies on the desktop: used lately, and the rest by name.
     desk: (Vec<Entry>, Vec<Entry>),
+    /// The favourites, the first of them nearest; how many of them were chosen, and are not only used most.
+    near: (Vec<Entry>, usize),
     recent: Vec<File>,
     pub groups: Vec<Group>,
     apps: Vec<App>,
@@ -271,6 +335,8 @@ impl Found {
 const KEPT: usize = 1000;
 /// Used lately is what comes before the first divider: no more than can be seen at once.
 const LATELY: usize = 6;
+/// So many favourites there are at least, as long as there are apps.
+const FAVOURITES: usize = 3;
 const MONTH: u64 = 30 * 864_000_000_000;
 const WEEK: u64 = 7 * 864_000_000_000;
 /// An opening this long ago counts half.
@@ -283,7 +349,7 @@ pub type Used = HashMap<String, u64>;
 
 impl Library {
     /// `opened` and `found` may name the same file.
-    pub fn new(opened: &[File], found: &Found, apps: Vec<App>, lying: &[Lying], used: &Used, now: u64) -> Library {
+    pub fn new(opened: &[File], found: &Found, apps: Vec<App>, lying: &[Lying], used: &Used, pins: &[Entry], now: u64) -> Library {
         let mut of: HashMap<Kind, (f64, Vec<File>)> = HashMap::new();
         let mut seen = HashSet::new();
         for f in opened.iter().chain(&found.files) {
@@ -310,9 +376,22 @@ impl Library {
             recent = groups.iter().filter(|g| g.kind != Folders).flat_map(|g| g.files.iter().take(20)).cloned().collect();
         }
 
+        let mut favourites: Vec<Entry> = pins.to_vec();
+        for e in &mut favourites {
+            if let Entry::File(f) = e {
+                if let Some(k) = opened.iter().chain(&found.files).find(|k| k.path.eq_ignore_ascii_case(&f.path)) {
+                    (f.when, f.opened) = (k.when, k.opened);
+                }
+            }
+        }
+        // Which ones these are may change with use; as long as it does not, neither do their places.
+        let mut often: Vec<Entry> = apps.iter().cloned().map(Entry::App).filter(|a| !pins.iter().any(|p| p.twin(a))).take(FAVOURITES.saturating_sub(pins.len())).collect();
+        often.sort_by_key(|e| e.name().to_lowercase());
+        favourites.extend(often);
+
         let mut near = vec![];
         let mut rest = vec![];
-        for (e, came) in lying {
+        for (e, came) in lying.iter().filter(|l| !favourites.iter().any(|f| f.twin(&l.0))) {
             let (mut e, id) = (e.clone(), match e {
                 Entry::File(f) => f.path.to_lowercase(),
                 Entry::App(a) => a.id.to_lowercase(),
@@ -330,11 +409,15 @@ impl Library {
         let mut near: Vec<Entry> = near.into_iter().map(|x| x.1).collect();
         rest.extend(near.drain(near.len().min(LATELY)..));
         rest.sort_by_key(|e| e.name().to_lowercase());
-        Library { desk: (near, rest), recent: keep(recent), groups, apps }
+        Library { desk: (near, rest), near: (favourites, pins.len()), recent: keep(recent), groups, apps }
     }
-    /// The three ways on from the desktop, and how much is behind each.
-    pub fn doors(&self) -> [(Place, usize); 3] {
-        [(Place::Recent, self.recent.len()), (Place::Files, self.groups.iter().map(|g| g.n).sum()), (Place::Apps, self.apps.len())]
+    /// What the first wheel can show, and how much there is of each.
+    pub fn doors(&self) -> [(Place, usize); 4] {
+        [(Place::Desktop, 1), (Place::Recent, self.recent.len()), (Place::Files, self.groups.iter().map(|g| g.n).sum()), (Place::Apps, self.apps.len())]
+    }
+    /// Whether somebody has chosen it as a favourite.
+    pub fn chosen(&self, e: &Entry) -> bool {
+        self.near.0[..self.near.1].iter().any(|p| p.twin(e))
     }
     /// What a wheel shows.
     pub fn page(&self, p: Place, now: u64) -> Page {
@@ -346,6 +429,11 @@ impl Library {
                 // An empty desktop is no reason for an empty wheel.
                 if out.all.is_empty() {
                     out.add("Recent", self.recent.iter().take(20).cloned().map(Entry::File));
+                }
+                // Places go round, so the end is right above the beginning.
+                if !out.all.is_empty() || !self.near.0.is_empty() {
+                    out.add("Favourites", self.near.0.iter().rev().cloned());
+                    out.lead = self.near.0.len();
                 }
             }
             Place::Recent => self.recent.iter().for_each(|f| out.add(span(f.when, now), [Entry::File(f.clone())])),
@@ -386,6 +474,30 @@ fn span(when: u64, now: u64) -> &'static str {
         8..31 => "Last 30 days",
         _ => "Older",
     }
+}
+
+// ---- Favourites ----
+const PINS: &str = "Favourites";
+/// Those that are still there.
+pub fn pins() -> Vec<Entry> {
+    let there = |e: &Entry| match e {
+        Entry::File(f) => !at_hand(&f.path) || Path::new(&*f.path).exists(),
+        Entry::App(a) => !at_hand(&a.id) || Path::new(&a.id).exists(),
+        Entry::Door(..) => false,
+    };
+    crate::state::list(&crate::state::read(), PINS).iter().filter_map(Entry::read).filter(there).collect()
+}
+/// Makes it a favourite, or takes it off again.
+pub fn choose(e: &Entry) {
+    let Some(new) = e.write() else { return };
+    crate::state::edit(|v| {
+        let l = crate::state::list_mut(v, PINS);
+        let n = l.len();
+        l.retain(|o| !Entry::read(o).is_some_and(|o| o.twin(e)));
+        if l.len() == n {
+            l.push(new);
+        }
+    });
 }
 
 // ---- Reading ----
@@ -448,7 +560,8 @@ fn walk(dir: &Path, deep: u32, left: &mut u32, out: &mut Vec<File>) {
             continue;
         }
         if m.is_dir() {
-            if deep > 0 {
+            // What this program writes for itself is no file of yours.
+            if deep > 0 && !(name == "data" && e.path().join("state.json").exists()) {
                 walk(&e.path(), deep - 1, left, out);
             }
         } else if let Some(path) = e.path().to_str().filter(|p| kind(&ending(p)).is_some()) {
@@ -613,7 +726,56 @@ mod tests {
         assert_eq!(all.len(), one.len(), "an ending is listed twice");
     }
     fn library(opened: &[File], found: Vec<File>, apps: Vec<App>, lying: &[Lying]) -> Library {
-        Library::new(opened, &Found::new(found), apps, lying, &Used::from([("b.lnk".into(), NOW - DAY), (r"c:\d\own.url".into(), NOW)]), NOW)
+        with(opened, found, apps, lying, &[])
+    }
+    fn with(opened: &[File], found: Vec<File>, apps: Vec<App>, lying: &[Lying], pins: &[Entry]) -> Library {
+        Library::new(opened, &Found::new(found), apps, lying, &Used::from([("b.lnk".into(), NOW - DAY), (r"c:\d\own.url".into(), NOW)]), pins, NOW)
+    }
+    #[test]
+    fn favourites_stay_where_they_are() {
+        let app = |n: &str| App { id: format!("id-{n}"), name: n.into() };
+        let on = |n: &str| (Entry::App(App { id: format!(r"C:\d\{n}.lnk"), name: n.into() }), NOW - 400 * DAY);
+        let (apps, lying) = (|o: [&str; 4]| o.map(app).to_vec(), [on("Paint"), on("Zeta")]);
+        let l = with(&[], vec![], apps(["Mail", "paint", "Chess", "Radio"]), &lying, &[]);
+        let p = l.page(Place::Desktop, NOW);
+        assert_eq!(parts(&p), [("On the desktop", vec!["Zeta"]), ("Favourites", vec!["paint", "Mail", "Chess"])], "nothing is there twice");
+        assert_eq!(parts(&with(&[], vec![], apps(["Chess", "Mail", "paint", "Radio"]), &lying, &[]).page(Place::Desktop, NOW)), parts(&p), "used in another order, in the same place");
+        // What was chosen lies nearest, in the order it was chosen in.
+        let pin = Entry::File(file(r"C:\a\Plan.pdf", 0, false));
+        let l = with(&[file(r"C:\a\plan.pdf", 3, true)], vec![], apps(["Mail", "paint", "Chess", "Radio"]), &lying, &[pin.clone(), Entry::App(app("Radio"))]);
+        let p = l.page(Place::Desktop, NOW);
+        assert_eq!((parts(&p)[1].1.clone(), p.lead), (vec!["Mail", "Radio", "Plan.pdf"], 3));
+        assert_eq!(p.all[p.all.len() - 1].about(NOW), "Opened 3 days ago, in a");
+        assert!(l.chosen(&pin) && !l.chosen(&Entry::App(app("Mail"))), "one that is only used often can still be chosen");
+        // As they are remembered.
+        for e in [pin, Entry::App(app("x"))] {
+            assert!(Entry::read(&e.write().unwrap()).unwrap().same(&e));
+        }
+        assert!(Entry::read(&json!({ "App": "" })).is_none() && Entry::read(&json!(3)).is_none());
+    }
+    #[test]
+    fn a_short_wheel_shows_everything_once() {
+        let p = |n: usize, lead: usize| Page { all: vec![Entry::Door(Place::Files, 1); n], parts: vec![], lead };
+        assert_eq!((p(4, 0).short(7), p(4, 0).start(7)), (Some(0..4), 1));
+        assert_eq!((p(5, 3).short(7), p(5, 3).start(7)), (Some(-3..2), -1));
+        assert_eq!((p(8, 3).short(7), p(8, 3).start(7), p(8, 0).start(7), p(30, 0).start(5)), (None, 0, 2, 1));
+        assert_eq!((p(0, 0).short(7), p(0, 0).start(7), p(1, 0).start(7)), (Some(0..0), 0, 0));
+    }
+    #[test]
+    fn nothing_slips_under_the_pointer() {
+        let e = |n: &str| Entry::App(App { id: n.into(), name: n.into() });
+        let p = |l: &str| Page { all: l.split(' ').map(e).collect(), parts: vec![], lead: 0 };
+        let (old, new) = (p("a b c d e f g h i"), p("a x b c d e f g h i"));
+        assert!(old.keeps(&new, 0, 7) && !old.keeps(&new, 1, 7), "one came in between");
+        assert!(old.keeps(&new, -1, 7), "above the beginning nothing has moved");
+        assert!(!old.keeps(&p("a b"), 5, 7) && old.keeps(&p("a b"), 1, 7), "now it is short");
+        assert!(p("a").keeps(&new, 3, 7), "nothing was there");
+        assert_eq!((old.at(-1, 7), old.at(9, 7), p("a b").at(2, 7), Page::default().at(0, 7)), (Some(8), Some(0), None, None));
+    }
+    #[test]
+    fn names_go_without_their_ending() {
+        let e = |p: &str, folder| Entry::File(File { path: p.into(), when: 0, opened: false, folder });
+        assert_eq!([e(r"C:\a\My plan.v2.pdf", false).short(), e(r"C:\a\v1.2", true).short(), Entry::App(App { id: "x".into(), name: "a.b".into() }).short()], ["My plan.v2", "v1.2", "a.b"]);
     }
     fn parts(p: &Page) -> Vec<(&str, Vec<&str>)> {
         (0..p.parts.len()).map(|i| (p.parts[i].1, p.all[p.parts[i].0..p.parts.get(i + 1).map_or(p.all.len(), |x| x.0)].iter().map(Entry::name).collect())).collect()
@@ -635,7 +797,7 @@ mod tests {
         let lying = [old("z.txt"), app("b.lnk"), old("read.pdf"), app("a.lnk"), app("own.url"), (Entry::File(file(r"C:\d\just came.png", 0, false)), NOW)];
         let l = library(&[file(r"C:\D\read.pdf", 2, true)], vec![], vec![App { id: "x".into(), name: "x".into() }], &lying);
         let p = l.page(Place::Desktop, NOW);
-        assert_eq!(parts(&p), [("Used lately", vec!["own.url", "just came.png", "b.lnk", "read.pdf"]), ("On the desktop", vec!["a.lnk", "z.txt"])]);
+        assert_eq!(parts(&p), [("Used lately", vec!["own.url", "just came.png", "b.lnk", "read.pdf"]), ("On the desktop", vec!["a.lnk", "z.txt"]), ("Favourites", vec!["x"])]);
         assert_eq!(p.all[3].about(NOW), "Opened 2 days ago, in d");
         // With nothing on the desktop, or nothing at all.
         assert_eq!(parts(&library(&[file(r"C:\a\1.pdf", 1, true)], vec![], vec![], &[]).page(Place::Desktop, NOW)), [("Recent", vec!["1.pdf"])]);
@@ -657,7 +819,7 @@ mod tests {
     }
     #[test]
     fn leaps_from_part_to_part() {
-        let p = Page { all: vec![Entry::Door(Place::Files, 1); 10], parts: vec![(0, "a"), (3, "b"), (7, "c")] };
+        let p = Page { all: vec![Entry::Door(Place::Files, 1); 10], parts: vec![(0, "a"), (3, "b"), (7, "c")], lead: 0 };
         assert_eq!([0, 2, 3, 9, 13].map(|k| p.leap(k, true)), [3, 3, 7, 10, 17]);
         assert_eq!([0, 2, 3, 9, 10, -1].map(|k| p.leap(k, false)), [-3, 0, 0, 7, 7, -3]);
         assert_eq!([0, 2, 3, 9].map(|i| p.part(i)), [0, 0, 1, 2]);
@@ -676,7 +838,7 @@ mod tests {
         let all = (0..KEPT as u64 + 7).map(|i| file(&format!(r"C:\a\{i}.png"), i, false)).chain([file(r"C:\a\x.dll", 0, false)]).collect();
         let f = Found::new(all);
         assert_eq!((f.files.len(), f.more.clone()), (KEPT, vec![(Images, 7)]));
-        let l = Library::new(&[], &f, vec![], &[], &Used::new(), NOW);
+        let l = Library::new(&[], &f, vec![], &[], &Used::new(), &[], NOW);
         assert_eq!((l.groups[0].kind, l.groups[0].n, l.page(Place::Of(Images), NOW).all.len()), (Images, KEPT + 7, KEPT));
     }
     #[test]

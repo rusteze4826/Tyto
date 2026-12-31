@@ -98,6 +98,11 @@ impl Spectrum {
 }
 
 pub const N: usize = 1024;
+/// So far something has to rise against its loudest of the last seconds to be a beat.
+const FAR: f32 = 0.21;
+/// What was found out in every step, for as long as somebody wants to know. Levels only, never the sound.
+#[cfg(feature = "shots")]
+pub static TRACE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// Every fourth sample goes into the finer look, which so tells one note from the next.
 const EVERY: usize = 4;
 const FINE: usize = 4096;
@@ -255,10 +260,19 @@ impl Ear {
             self.any_since = 0.0;
         }
         to(&mut self.hits, if hit { 1.0 / dt } else { 0.0 }, 4.0);
-        let (struck, usual) = self.focus.step(level, dt, (self.parts, self.drops));
-        if stands_out(struck, usual, self.since) {
+        let (struck, usual, rises) = self.focus.step(level, dt, (self.parts, self.drops), self.drums.there);
+        #[cfg(feature = "shots")]
+        if let Some(t) = TRACE.lock().unwrap().as_mut() {
+            let (jump, like) = self.drums.told();
+            let row = [self.heard, self.beats as f32, self.kick, self.sure, self.every, self.phase, self.focus.leads.map_or(-1.0, |l| l as f32), like, self.drums.there, struck, usual, self.parts as f32, self.drops as f32, self.energy];
+            let all = row.iter().chain(&level).chain(&self.focus.hits).chain(&part).copied().chain(parts(jump, rate));
+            *t += &all.map(|v| format!("{v:.5}")).collect::<Vec<_>>().join(";");
+            t.push('\n');
+        }
+        // A held bass wavers, and a low voice sways: that jumps as well, but not far.
+        if stands_out(struck, usual, self.since) && rises > FAR {
             self.beats = self.beats.wrapping_add(1);
-            self.kick = between(struck - usual, 0.0, 1.1).max(0.35);
+            self.kick = (between(struck - usual, 0.0, 1.1) * between(rises, 0.0, 0.5)).max(0.35);
             self.hard += (self.kick - self.hard) * 0.3;
             self.since = 0.0;
         } else if self.since < 0.07 && struck > usual * 1.9 + 0.16 {

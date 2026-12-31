@@ -48,7 +48,8 @@ impl Drums {
         let mean = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
         let (high, all) = (mean(&self.jump[a..b]), mean(&mag[1..b]));
         self.top = (self.top * (-dt / 4.0).exp()).max(high).max(0.02 * all).max(1e-6);
-        let now = between(high / self.top, 0.12, 0.45);
+        // A syllable that comes together with a soft hat must not pass for a snare, so only the hardest count in full.
+        let now = between(high / self.top, 0.12, 0.95);
         let like = now.max(self.like);
         // A window lies between two moments now and then.
         self.like = now * 0.5;
@@ -78,6 +79,11 @@ impl Drums {
     }
     pub fn mag(&self) -> &[f32] {
         &self.out
+    }
+    /// What jumped, and how much like a drum that was, to write it down.
+    #[cfg(feature = "shots")]
+    pub fn told(&self) -> (&[f32], f32) {
+        (&self.jump, self.like)
     }
     /// What was struck, and what is held: a voice, or a melody.
     pub fn both(&self, i: usize, mag: &[f32]) -> (f32, f32) {
