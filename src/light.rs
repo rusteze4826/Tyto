@@ -3,7 +3,7 @@
 //!
 //! It is never drawn sooner than Windows has shown the last one, so the clock of the screen sets the pace: every one, second,
 //! third or fourth picture of it, whichever is closest to 75 a second.
-use crate::dj::{punch, wear, Sheet, DEEP, HIS, LOOKS};
+use crate::dj::{punch, room, wear, Sheet, HIS, LOOKS};
 use smooth_shapes::color::Color;
 use std::cell::Cell;
 use smooth_compose::Gfx;
@@ -26,16 +26,38 @@ use windows_numerics::Vector2;
 
 /// The programs for the graphics chip, as shader.ps1 leaves them.
 static PROGRAMS: &[u8] = include_bytes!("light.bin");
-fn program(n: usize) -> &'static [u8] {
+/// One of them, unpacked. That takes a thousandth of a second, and each is wanted once.
+fn program(n: usize) -> Vec<u8> {
     let mut at = 0;
     for i in 0.. {
-        let long = u32::from_le_bytes(PROGRAMS[at..at + 4].try_into().unwrap()) as usize;
+        let [whole, long] = [0, 4].map(|k| u32::from_le_bytes(PROGRAMS[at + k..at + k + 4].try_into().unwrap()) as usize);
         if i == n {
-            return &PROGRAMS[at + 4..at + 4 + long];
+            return unpack(&PROGRAMS[at + 8..at + 8 + long], whole);
         }
-        at += 4 + long;
+        at += 8 + long;
     }
     unreachable!()
+}
+fn unpack(from: &[u8], whole: usize) -> Vec<u8> {
+    use std::ffi::c_void;
+    type Make = unsafe extern "system" fn(u32, *const c_void, *mut *mut c_void) -> i32;
+    type Take = unsafe extern "system" fn(*mut c_void, *const u8, usize, *mut u8, usize, *mut usize) -> i32;
+    type Close = unsafe extern "system" fn(*mut c_void) -> i32;
+    let there = |n: PCSTR| crate::sys::export(w!("cabinet.dll"), n);
+    let (mut with, mut to, mut used) = (std::ptr::null_mut(), vec![0; whole], 0);
+    if let (Some(make), Some(take), Some(close)) = (there(s!("CreateDecompressor")), there(s!("Decompress")), there(s!("CloseDecompressor"))) {
+        unsafe {
+            let (make, take, close): (Make, Take, Close) = (std::mem::transmute(make), std::mem::transmute(take), std::mem::transmute(close));
+            // 5 is LZMS, as shader.ps1 packs them.
+            if make(5, std::ptr::null(), &mut with) != 0 {
+                take(with, from.as_ptr(), from.len(), to.as_mut_ptr(), whole, &mut used);
+                close(with);
+            }
+        }
+    }
+    // Without it there is an empty one, which the graphics chip turns down like any other it cannot use.
+    to.truncate(used);
+    to
 }
 /// How high the picture is, at most. Mist is as good when it is small, lines need more, and ink the most.
 const MIST: f32 = 288.0;
@@ -49,7 +71,7 @@ fn high(look: usize) -> f32 {
         "chrome" | "lake" | "purge" => LINES,
         "nebula" => HAZE,
         // Every dot of a room is dear.
-        _ if look >= DEEP => LINES,
+        _ if room(look) => LINES,
         "ridges" | "cells" | "foil" | "plasma" | "hyper" | "scope" => LINES,
         "aurora" | "beams" => HAZE,
         _ if look >= HIS => INK,
@@ -58,6 +80,21 @@ fn high(look: usize) -> f32 {
 }
 /// Not a look but the bar at the top, whose program comes after all of theirs.
 pub const STRIP: usize = LOOKS.len();
+/// Nor this: it goes over the finished picture and smooths its edges.
+const EDGES: usize = STRIP + 1;
+/// Whose edges show steps without it, as measured by `edges`. The others smooth theirs themselves and would only be blurred.
+fn stepped(look: usize) -> bool {
+    room(look) || matches!(LOOKS[look].0, "acid" | "julia" | "foil" | "wipers" | "woods" | "deco" | "fireworks" | "disco" | "ribbons" | "facets" | "snow" | "puff" | "helix" | "aero" | "shift" | "cubes")
+}
+/// These stand at the foot of the screen and leave its upper edge to the glow, so the bar shows them from there: 1, and 0 for all
+/// others and for the whole screen, where there is something everywhere.
+pub fn low(look: usize, full: f32) -> f32 {
+    const LOW: [&str; 38] = [
+        "skyline", "grid", "woods", "peaks", "clown", "vinyl", "crowd", "hands", "garden", "racer", "purge", "flask", "lamps", "road", "aero", "joint", "neon", "fireworks", "tree",
+        "radar", "ridges", "cassette", "helix", "plasma", "falling", "platform", "summer", "wave", "cockpit", "crows", "candles", "graves", "barbed", "saucers", "bottles", "burnout", "motor", "grinder",
+    ];
+    (full < 0.5 && LOOKS.get(look).is_some_and(|l| LOW.contains(&l.0))) as u8 as f32
+}
 /// What the bar needs to know besides, which has this size: it shows an eighth of the height of the screen.
 pub fn small(mut s: Sheet, (w, h): (f32, f32)) -> Sheet {
     (s[5][2], s[5][3]) = (s[0][1] * 0.125 / h, w);
@@ -155,6 +192,8 @@ pub struct Coat {
     pub pass: (f32, usize, f32),
     /// How far it may take all the colours there are, whatever its own are.
     pub wild: f32,
+    /// It was there before the one that comes, and goes on by its own clock.
+    pub old: bool,
 }
 /// Whether it is alone, makes room, or is laid over what was drawn before.
 #[derive(Clone, Copy, PartialEq)]
@@ -218,10 +257,10 @@ impl Bench {
             D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, Default::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut dev), None, None)?;
             let dev = dev.ok_or_else(Error::empty)?;
             let (mut corners, mut t, mut view, mut now, mut done) = (None, None, None, None, None);
-            dev.CreateVertexShader(program(0), None, Some(&mut corners))?;
+            dev.CreateVertexShader(&program(0), None, Some(&mut corners))?;
             dev.CreateTexture2D(&D3D11_TEXTURE2D_DESC { Width: 8, Height: 8, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, CPUAccessFlags: 0, MiscFlags: 0 }, None, Some(&mut t))?;
             dev.CreateRenderTargetView(t.as_ref().ok_or_else(Error::empty)?, None, Some(&mut view))?;
-            let sheet: Sheet = [[1.0; 4]; 22];
+            let sheet: Sheet = [[1.0; 4]; 23];
             dev.CreateBuffer(&D3D11_BUFFER_DESC { ByteWidth: size_of::<Sheet>() as u32, Usage: D3D11_USAGE_IMMUTABLE, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() }, Some(&D3D11_SUBRESOURCE_DATA { pSysMem: sheet.as_ptr() as _, ..Default::default() }), Some(&mut now))?;
             dev.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut done))?;
             Ok(Bench { ctx: dev.GetImmediateContext()?, blend: Some(over(&dev)?), dev, corners, view, now, done: done.ok_or_else(Error::empty)? })
@@ -231,7 +270,7 @@ impl Bench {
     fn try_out(&self, n: usize) -> Result<()> {
         unsafe {
             let (c, mut p) = (&self.ctx, None);
-            self.dev.CreatePixelShader(program(n + 1), None, Some(&mut p))?;
+            self.dev.CreatePixelShader(&program(n + 1), None, Some(&mut p))?;
             c.OMSetRenderTargets(Some(&[self.view.clone()]), None);
             c.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: 8.0, Height: 8.0, MaxDepth: 1.0, ..Default::default() }]));
             c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -263,6 +302,24 @@ fn over(dev: &ID3D11Device) -> Result<ID3D11BlendState> {
     blend.ok_or_else(Error::empty)
 }
 
+/// A picture that is not finished yet.
+struct Draft {
+    size: (u32, u32),
+    on: ID3D11RenderTargetView,
+    of: ID3D11ShaderResourceView,
+}
+impl Draft {
+    fn new(dev: &ID3D11Device, size: (u32, u32)) -> Result<Draft> {
+        unsafe {
+            let (mut t, mut on, mut of) = (None, None, None);
+            dev.CreateTexture2D(&D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, CPUAccessFlags: 0, MiscFlags: 0 }, None, Some(&mut t))?;
+            let t = t.ok_or_else(Error::empty)?;
+            dev.CreateRenderTargetView(&t, None, Some(&mut on))?;
+            dev.CreateShaderResourceView(&t, None, Some(&mut of))?;
+            Ok(Draft { size, on: on.ok_or_else(Error::empty)?, of: of.ok_or_else(Error::empty)? })
+        }
+    }
+}
 /// What all screens share.
 pub struct Kit {
     dev: ID3D11Device,
@@ -272,6 +329,9 @@ pub struct Kit {
     looks: RefCell<[Option<ID3D11PixelShader>; STRIP + 1]>,
     now: ID3D11Buffer,
     blend: ID3D11BlendState,
+    /// Smooths edges, and the pictures it works on, one for each size there is.
+    edges: RefCell<Option<(ID3D11PixelShader, ID3D11SamplerState)>>,
+    drafts: RefCell<Vec<Draft>>,
     meter: Option<Meter>,
     aside: Option<Aside>,
 }
@@ -280,17 +340,17 @@ impl Kit {
         unsafe {
             let dev = gfx.d3d();
             let (ctx, mut corners, mut now) = (dev.GetImmediateContext()?, None, None);
-            dev.CreateVertexShader(program(0), None, Some(&mut corners))?;
+            dev.CreateVertexShader(&program(0), None, Some(&mut corners))?;
             let size = D3D11_BUFFER_DESC { ByteWidth: size_of::<Sheet>() as u32, Usage: D3D11_USAGE_DYNAMIC, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32, ..Default::default() };
             dev.CreateBuffer(&size, None, Some(&mut now))?;
             let missing = Error::empty;
-            Ok(Rc::new(Kit { meter: Meter::new(&dev), aside: Aside::new(&dev), blend: over(&dev)?, dev, ctx, corners: corners.ok_or_else(missing)?, looks: RefCell::new([const { None }; STRIP + 1]), now: now.ok_or_else(missing)? }))
+            Ok(Rc::new(Kit { meter: Meter::new(&dev), aside: Aside::new(&dev), blend: over(&dev)?, dev, ctx, corners: corners.ok_or_else(missing)?, looks: RefCell::new([const { None }; STRIP + 1]), now: now.ok_or_else(missing)?, edges: RefCell::new(None), drafts: RefCell::new(vec![]) }))
         }
     }
     fn look(&self, n: usize) -> Result<ID3D11PixelShader> {
         let slot = &mut self.looks.borrow_mut()[n];
         if slot.is_none() {
-            unsafe { self.dev.CreatePixelShader(program(n + 1), None, Some(slot))? };
+            unsafe { self.dev.CreatePixelShader(&program(n + 1), None, Some(slot))? };
         }
         slot.clone().ok_or_else(Error::empty)
     }
@@ -328,7 +388,44 @@ impl Kit {
             }
         }
     }
-    fn draw(&self, to: &ID3D11RenderTargetView, (w, h): (u32, u32), s: &mut Sheet, coats: &[Coat]) -> Result<()> {
+    fn draw(&self, to: &ID3D11RenderTargetView, size: (u32, u32), s: &mut Sheet, coats: &[Coat]) -> Result<()> {
+        // A chip that is short of breath needs it for the picture itself.
+        let smooth = !self.weak() && coats.iter().any(|c| c.full > 0.5 && c.look < STRIP && stepped(c.look));
+        self.paint(to, size, s, coats, smooth)
+    }
+    /// Something to draw on that can be read afterwards. The few sizes in use are kept.
+    fn draft(&self, size: (u32, u32)) -> Result<(ID3D11RenderTargetView, ID3D11ShaderResourceView)> {
+        let mut all = self.drafts.borrow_mut();
+        match all.iter().position(|d| d.size == size) {
+            Some(i) => {
+                let d = all.remove(i);
+                all.push(d);
+            }
+            None => {
+                all.push(Draft::new(&self.dev, size)?);
+                if all.len() > 3 {
+                    all.remove(0);
+                }
+            }
+        }
+        all.last().map(|d| (d.on.clone(), d.of.clone())).ok_or_else(Error::empty)
+    }
+    fn smoother(&self) -> Result<(ID3D11PixelShader, ID3D11SamplerState)> {
+        let mut e = self.edges.borrow_mut();
+        if e.is_none() {
+            let (mut p, mut s) = (None, None);
+            unsafe {
+                self.dev.CreatePixelShader(&program(EDGES + 1), None, Some(&mut p))?;
+                self.dev.CreateSamplerState(&D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, AddressU: D3D11_TEXTURE_ADDRESS_CLAMP, AddressV: D3D11_TEXTURE_ADDRESS_CLAMP, AddressW: D3D11_TEXTURE_ADDRESS_CLAMP, ComparisonFunc: D3D11_COMPARISON_NEVER, ..Default::default() }, Some(&mut s))?;
+            }
+            *e = p.zip(s);
+        }
+        e.clone().ok_or_else(Error::empty)
+    }
+    fn paint(&self, end: &ID3D11RenderTargetView, (w, h): (u32, u32), s: &mut Sheet, coats: &[Coat], smooth: bool) -> Result<()> {
+        // Without it there are steps, but a picture.
+        let over = if smooth { self.draft((w, h)).and_then(|d| Ok((d, self.smoother()?))).ok() } else { None };
+        let to = over.as_ref().map_or(end, |o| &o.0.0);
         unsafe {
             let c = &self.ctx;
             // The bar costs next to nothing and says nothing about the rest.
@@ -340,8 +437,10 @@ impl Kit {
             c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             c.VSSetShader(&self.corners, None);
             c.PSSetConstantBuffers(0, Some(&[Some(self.now.clone())]));
+            let begun = [s[1][0], s[1][1]];
             for p in coats {
                 wear(s, &p.tones);
+                (s[1][0], s[1][1]) = if p.old { (s[22][2], s[22][3]) } else { (begun[0], begun[1]) };
                 s[0][3] = p.full;
                 for (to, v) in s[16..].iter_mut().zip([p.pass.0, p.pass.1 as f32, p.role as u32 as f32, p.pass.2]) {
                     to[3] = v;
@@ -354,6 +453,14 @@ impl Kit {
                 c.Unmap(&self.now, 0);
                 c.OMSetBlendState(if p.role == Role::Comes { Some(&self.blend) } else { None }, None, u32::MAX);
                 c.PSSetShader(&self.look(p.look)?, None);
+                c.Draw(3, 0);
+            }
+            if let Some(((_, of), (program, soft))) = &over {
+                c.OMSetRenderTargets(Some(&[Some(end.clone())]), None);
+                c.OMSetBlendState(None, None, u32::MAX);
+                c.PSSetShaderResources(0, Some(&[Some(of.clone())]));
+                c.PSSetSamplers(0, Some(&[Some(soft.clone())]));
+                c.PSSetShader(program, None);
                 c.Draw(3, 0);
             }
             if let Some(m) = timed {
@@ -478,7 +585,7 @@ pub fn probe(say: &dyn Fn(String)) -> Result<()> {
             dj.step(&crate::ear::Heard { bands: [0.6; 5], bars: [0.5; 24], energy: 0.6, ..crate::ear::Heard::REST }, 0.3, 1.0);
             let mut sheet = dj.sheet((size.0 as f32, size.1 as f32), 1.0, 1.0);
             let t = Instant::now();
-            let mut paint = || kit.draw(&view, size, &mut sheet, &[Coat { look: n, tones: crate::look::rainbow(), full: 1.0, role: Role::Stays, pass: (1.0, 0, 0.0), wild: 0.0 }]);
+            let mut paint = || kit.draw(&view, size, &mut sheet, &[Coat { look: n, tones: crate::look::rainbow(), full: 1.0, role: Role::Stays, pass: (1.0, 0, 0.0), wild: 0.0, old: false }]);
             // The first one also makes the program.
             if let Err(e) = paint() {
                 say(format!("{name} FAILED {e:?}"));
@@ -516,6 +623,94 @@ pub fn probe(say: &dyn Fn(String)) -> Result<()> {
     Ok(())
 }
 
+/// How far the edges of each look are from what they should be, which is the mean of sixteen pictures that are each moved by a
+/// part of a dot; how much of that smoothing them takes away; and what it costs. Also pictures of both.
+#[cfg(feature = "shots")]
+pub fn edges(to: &str) -> Result<()> {
+    use crate::ear::Heard;
+    let _queue = crate::host::queue()?;
+    let gfx = Gfx::new()?;
+    let mut kit = Kit::new(&gfx)?;
+    // It has a clock of its own here.
+    let meter = Rc::get_mut(&mut kit).and_then(|k| k.meter.take());
+    let mut out = String::from("look;before;after;steps before;steps after;ms before;ms after\n");
+    for (n, (name, at)) in LOOKS.iter().enumerate() {
+        if std::env::var("TYTO_ONLY").is_ok_and(|o| !o.split(',').any(|w| w == *name)) {
+            continue;
+        }
+        let size = ((high(n) * 16.0 / 9.0) as u32, high(n) as u32);
+        unsafe {
+            let make = |usage, bind, read| -> Result<ID3D11Texture2D> {
+                let mut t = None;
+                kit.dev.CreateTexture2D(&D3D11_TEXTURE2D_DESC { Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: usage, BindFlags: bind, CPUAccessFlags: read, MiscFlags: 0 }, None, Some(&mut t))?;
+                t.ok_or_else(Error::empty)
+            };
+            let (paint, read) = (make(D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0)?, make(D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32)?);
+            let mut view = None;
+            kit.dev.CreateRenderTargetView(&paint, None, Some(&mut view))?;
+            let view = view.ok_or_else(Error::empty)?;
+            let mut dj = crate::dj::Dj::new(5);
+            for i in 0..600 {
+                let t = i as f32 / 75.0;
+                dj.step(&Heard { bands: [0.55; 5], bars: std::array::from_fn(|k| 0.35 + 0.4 * (k as f32 * 1.3).sin().abs()), energy: at[0], warm: at[1], flow: at[2], every: 0.5, phase: (t / 0.5).fract(), sure: 0.9, ..Heard::REST }, 1.0 / 75.0, 1.0);
+            }
+            let sheet = dj.sheet((size.0 as f32, size.1 as f32), 1.0, 1.0);
+            let tones = crate::look::rainbow();
+            let shot = |shift: (f32, f32), smooth: bool| -> Result<(Vec<f32>, f32)> {
+                let mut s = sheet;
+                (s[22][0], s[22][1]) = shift;
+                let coat = [Coat { look: n, tones, full: 1.0, role: Role::Stays, pass: (1.0, 0, 0.0), wild: 0.0, old: false }];
+                kit.paint(&view, size, &mut s, &coat, smooth)?;
+                let ms = match meter.as_ref().filter(|_| shift == (0.0, 0.0)) {
+                    Some(m) => {
+                        const OFTEN: usize = 24;
+                        kit.ctx.Begin(&m.steady);
+                        kit.ctx.End(&m.from);
+                        for _ in 0..OFTEN {
+                            kit.paint(&view, size, &mut s, &coat, smooth)?;
+                        }
+                        kit.ctx.End(&m.till);
+                        kit.ctx.End(&m.steady);
+                        let (mut a, mut b, mut d) = (0u64, 0u64, D3D11_QUERY_DATA_TIMESTAMP_DISJOINT::default());
+                        let since = Instant::now();
+                        while (d.Frequency == 0 || a == 0 || b == 0) && since.elapsed().as_secs() < 3 {
+                            let _ = kit.ctx.GetData(&m.steady, Some(&mut d as *mut _ as _), size_of_val(&d) as u32, 0);
+                            let _ = kit.ctx.GetData(&m.from, Some(&mut a as *mut _ as _), 8, 0);
+                            let _ = kit.ctx.GetData(&m.till, Some(&mut b as *mut _ as _), 8, 0);
+                        }
+                        b.saturating_sub(a) as f32 / d.Frequency.max(1) as f32 * 1000.0 / OFTEN as f32
+                    }
+                    None => 0.0,
+                };
+                kit.ctx.CopyResource(&read, &paint);
+                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                kit.ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+                let all = (0..size.1 as usize).flat_map(|y| std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), size.0 as usize * 4)).map(|v| *v as f32).collect();
+                kit.ctx.Unmap(&read, 0);
+                Ok((all, ms))
+            };
+            let mut truth = vec![0f32; (size.0 * size.1 * 4) as usize];
+            for i in 0..16 {
+                let by = ((i % 4) as f32 / 4.0 - 0.375, (i / 4) as f32 / 4.0 - 0.375);
+                truth.iter_mut().zip(shot(by, false)?.0).for_each(|(t, v)| *t += v / 16.0);
+            }
+            let (before, a) = shot((0.0, 0.0), false)?;
+            let (after, b) = shot((0.0, 0.0), true)?;
+            let off = |v: &[f32]| {
+                let each: Vec<f32> = v.as_chunks::<4>().0.iter().zip(truth.as_chunks::<4>().0).map(|(p, t)| 0.11 * (p[0] - t[0]).abs() + 0.59 * (p[1] - t[1]).abs() + 0.3 * (p[2] - t[2]).abs()).collect();
+                (each.iter().sum::<f32>() / each.len() as f32, each.iter().filter(|d| **d > 20.0).count() as f32 * 100.0 / each.len() as f32)
+            };
+            let ((x, p), (y, q)) = (off(&before), off(&after));
+            out += &format!("{name};{x:.2};{y:.2};{p:.2};{q:.2};{a:.2};{b:.2}\n");
+            for (what, v) in [("a", &before), ("b", &after), ("t", &truth)].into_iter().filter(|_| std::env::var_os("TYTO_ONLY").is_some()) {
+                let _ = std::fs::write(format!("{to}\\{name}-{what}-{}x{}.raw", size.0, size.1), v.iter().map(|v| *v as u8).collect::<Vec<u8>>());
+            }
+        }
+    }
+    let _ = std::fs::write(format!("{to}\\edges.csv"), out);
+    Ok(())
+}
+
 /// How long a picture is late while programs are made ready beside it, uneven ones as it once was and even ones as it is, and
 /// what it costs when the picture changes its size. Only tells something as long as the driver does not know the programs yet.
 #[cfg(feature = "shots")]
@@ -530,7 +725,7 @@ pub fn making(to: &str) -> Result<()> {
     let paint = |look: usize| -> Result<f32> {
         let t = Instant::now();
         let mut sheet = dj.sheet(light.fit([look, look]), 1.0, 1.0);
-        light.draw(&mut sheet, &[Coat { look, tones: crate::look::rainbow(), full: 1.0, role: Role::Stays, pass: (1.0, 0, 0.0), wild: 0.0 }])?;
+        light.draw(&mut sheet, &[Coat { look, tones: crate::look::rainbow(), full: 1.0, role: Role::Stays, pass: (1.0, 0, 0.0), wild: 0.0, old: false }])?;
         Ok(t.elapsed().as_secs_f32() * 1000.0)
     };
     for _ in 0..60 {
@@ -593,11 +788,11 @@ pub fn feel(to: &str) -> Result<()> {
         kit.dev.CreateRenderTargetView(&paint, None, Some(&mut view))?;
         let view = view.ok_or_else(Error::empty)?;
         for (n, (name, at)) in LOOKS.iter().enumerate() {
-            for full in [0.0, 1.0].into_iter().filter(|f| n < DEEP || *f > 0.0) {
+            for full in [0.0, 1.0].into_iter().filter(|f| !room(n) || *f > 0.0) {
                 let tones = if n >= HIS { crate::egg::parts(smooth_shapes::color::rgb(0xe07b2a)) } else { crate::look::relatives(smooth_shapes::color::rgb(0xe07b2a)).map(|c| crate::look::dress(c, at[0])) };
                 let shot = |sheet: &Sheet| -> Result<Vec<f32>> {
                     let mut s = *sheet;
-                    kit.draw(&view, size, &mut s, &[Coat { look: n, tones, full, role: Role::Stays, pass: (1.0, 0, 0.0), wild: 0.0 }])?;
+                    kit.draw(&view, size, &mut s, &[Coat { look: n, tones, full, role: Role::Stays, pass: (1.0, 0, 0.0), wild: 0.0, old: false }])?;
                     kit.ctx.CopyResource(&read, &paint);
                     let mut m = D3D11_MAPPED_SUBRESOURCE::default();
                     kit.ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
@@ -613,7 +808,7 @@ pub fn feel(to: &str) -> Result<()> {
                         let (t, was) = (i as f32 / 75.0, dj.run);
                         dj.step(&Heard { bands: [loud; 5], bars: std::array::from_fn(|k| loud * (0.6 + 0.4 * (k as f32 * 1.7).sin())), energy, warm: at[1], flow: at[2], every: 0.5, phase: (t / 0.5).fract(), sure: 0.9, ..Heard::REST }, 1.0 / 75.0, full);
                         (dj.from, dj.to, dj.mix) = (n, n, 1.0);
-                        rate = (dj.run - was) * 75.0;
+                        rate = (dj.run - was) as f32 * 75.0;
                     }
                     (dj.sheet((size.0 as f32, size.1 as f32), full, 1.0), rate)
                 };
@@ -717,7 +912,7 @@ pub fn pictures(to: &str) -> Result<()> {
                     if i == 20 {
                         kit.ctx.End(&from);
                     }
-                    kit.draw(&view, size, &mut sheet, &[Coat { look: n, tones, full, role: Role::Stays, pass: (1.0, 0, 0.0), wild: (worn == "rgb" && full > 0.0) as u8 as f32 }])?;
+                    kit.draw(&view, size, &mut sheet, &[Coat { look: n, tones, full, role: Role::Stays, pass: (1.0, 0, 0.0), wild: (worn == "rgb" && full > 0.0) as u8 as f32, old: false }])?;
                 }
                 kit.ctx.End(&till);
                 kit.ctx.End(&steady);
@@ -759,7 +954,7 @@ pub fn pictures(to: &str) -> Result<()> {
                     let coat = |name: &str, role| {
                         let look = LOOKS.iter().position(|l| l.0 == name).unwrap();
                         let tones = if look >= HIS { crate::egg::parts(accent) } else { crate::look::relatives(accent) };
-                        Coat { look, tones, full, role, pass: (come, way, 0.3), wild: 0.0 }
+                        Coat { look, tones, full, role, pass: (come, way, 0.3), wild: 0.0, old: false }
                     };
                     kit.draw(&view, size, &mut sheet, &[coat("rays", Role::Goes), coat("aurora", Role::Comes)])?;
                     kit.ctx.CopyResource(&read, &paint);
@@ -785,7 +980,7 @@ pub fn pictures(to: &str) -> Result<()> {
             }
             let tones = if n >= HIS { crate::egg::parts(accent) } else { crate::look::relatives(accent).map(|c| crate::look::dress(c, loud)) };
             kit.ctx.ClearRenderTargetView(&view, &[0.0; 4]);
-            let coat = |look, role| Coat { look, tones, full: 0.0, role, pass: (1.0, 0, 0.0), wild: 0.0 };
+            let coat = |look, role| Coat { look, tones, full: 0.0, role, pass: (1.0, 0, 0.0), wild: 0.0, old: false };
             if bar {
                 kit.draw(&view, part, &mut sheet, &[coat(STRIP, Role::Stays), coat(n, Role::Comes)])?;
             } else {
@@ -808,6 +1003,63 @@ pub fn pictures(to: &str) -> Result<()> {
             kit.ctx.Unmap(&read, 0);
             let _ = std::fs::write(format!("{to}\\{name}-full.raw"), out);
         }
+        // What the bar shows of each before it comes, against the same corner of the light itself: how bright, and how alike.
+        let mut hints = String::from("look;bright;corner;alike;above;below\n");
+        for n in (0..LOOKS.len()).filter(|n| !crate::dj::room(*n)) {
+            let mut dj = crate::dj::Dj::new(5);
+            for i in 0..90 {
+                let t = i as f32 / 30.0;
+                dj.step(&Heard { bands: [0.6; 5], bars: std::array::from_fn(|k| 0.3 + 0.5 * (k as f32 * 1.3).sin().abs()), energy: LOOKS[n].1[0], beats: (t / 0.5) as u32, kick: 0.8, every: 0.5, phase: (t / 0.5).fract(), sure: 0.9, ..Heard::REST }, 1.0 / 30.0, 0.0);
+            }
+            let tones = if n >= HIS { crate::egg::parts(accent) } else { crate::look::relatives(accent) };
+            let coat = |look, role| Coat { look, tones, full: 0.0, role, pass: (1.0, 0, if look != STRIP { low(look, 0.0) } else { 0.0 }), wild: 0.0, old: false };
+            let (mut pair, mut rich) = (vec![], (0.0, 0.0));
+            let mut shot = |part: (u32, u32), sheet: &mut Sheet, coat: &[Coat]| -> Result<Vec<f32>> {
+                kit.ctx.ClearRenderTargetView(&view, &[0.0; 4]);
+                kit.draw(&view, part, sheet, coat)?;
+                kit.ctx.CopyResource(&read, &paint);
+                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                kit.ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+                // As a grid of 32 by 4 of what lies in the upper right corner; the bar holds 8 times its own height of the screen.
+                let (w, h) = (part.0 as usize, part.1 as usize);
+                let (gw, gh) = if h < 100 { (w, h) } else { ((h / 8) * 640 / 88, h / 8) };
+                let mut grid = vec![0f32; 128];
+                // How much there is to see up there and at the foot.
+                if h > 100 {
+                    let steep = |rows: std::ops::Range<usize>, from: usize| {
+                        let (mut sum, n) = (0.0, (rows.len() * (w - 1 - from)) as f32);
+                        for y in rows {
+                            let row = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w * 4);
+                            sum += (from..w - 1).map(|x| (row[x * 4 + 1] as f32 - row[x * 4 + 5] as f32).abs()).sum::<f32>();
+                        }
+                        sum / n
+                    };
+                    rich = (steep(0..h / 16, w - gw), steep(h - h / 5..h, 0));
+                }
+                // Both as pictures too, of 320 by 44.
+                for y in 0..44 {
+                    let row = std::slice::from_raw_parts((m.pData as *const u8).add(y * gh / 44 * m.RowPitch as usize), w * 4);
+                    pair.extend((0..320).flat_map(|x| { let p = &row[(w - gw + x * gw / 320) * 4..]; [p[0], p[1], p[2], 255] }));
+                }
+                for y in 0..gh {
+                    let row = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w * 4);
+                    for x in 0..gw {
+                        let p = &row[(w - gw + x) * 4..];
+                        grid[y * 4 / gh * 32 + x * 32 / gw] += (0.11 * p[0] as f32 + 0.59 * p[1] as f32 + 0.3 * p[2] as f32) / 255.0 * 128.0 / (gw * gh) as f32;
+                    }
+                }
+                kit.ctx.Unmap(&read, 0);
+                Ok(grid)
+            };
+            let a = shot((640, 88), &mut small(dj.sheet((1920.0, 1080.0), 0.0, 1.0), (640.0, 88.0)), &[coat(STRIP, Role::Stays), coat(n, Role::Comes)])?;
+            let b = shot(size, &mut dj.sheet((size.0 as f32, size.1 as f32), 0.0, 1.0), &[coat(n, Role::Stays)])?;
+            let _ = std::fs::write(format!("{to}\\{n:03}-{}.hint", LOOKS[n].0), pair);
+            let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+            let (ma, mb) = (mean(&a), mean(&b));
+            let (ab, aa, bb) = a.iter().zip(&b).fold((0.0, 1e-9f32, 1e-9f32), |(x, y, z), (p, q)| (x + (p - ma) * (q - mb), y + (p - ma).powi(2), z + (q - mb).powi(2)));
+            hints += &format!("{};{ma:.3};{mb:.3};{:.2};{:.2};{:.2}\n", LOOKS[n].0, ab / (aa * bb).sqrt(), rich.0, rich.1);
+        }
+        let _ = std::fs::write(format!("{to}\\hints.csv"), hints);
         let _ = std::fs::write(format!("{to}\\speed.txt"), speed);
     }
     Ok(())
@@ -817,10 +1069,19 @@ pub fn pictures(to: &str) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn what_stands_low_is_known() {
+        assert_eq!((0..LOOKS.len()).filter(|l| low(*l, 0.0) > 0.5).count(), 38, "each by its right name");
+        assert!((0..LOOKS.len()).all(|l| low(l, 1.0) == 0.0));
+    }
+    #[test]
     fn all_programs_are_there() {
-        assert!((0..=STRIP + 1).all(|n| program(n).starts_with(b"DXBC")));
-        let all: usize = (0..=STRIP + 1).map(|n| program(n).len() + 4).sum();
-        assert_eq!(all, PROGRAMS.len(), "as many as there are looks, and the bar");
+        assert!((0..=EDGES + 1).all(|n| program(n).starts_with(b"DXBC")));
+        let (mut at, mut n) = (0, 0);
+        while at < PROGRAMS.len() {
+            at += 8 + u32::from_le_bytes(PROGRAMS[at + 4..at + 8].try_into().unwrap()) as usize;
+            n += 1;
+        }
+        assert_eq!((at, n), (PROGRAMS.len(), EDGES + 2), "as many as there are looks, the bar and what smooths them");
     }
     #[test]
     fn a_small_chip_gets_smaller_pictures_and_a_strong_one_never_notices() {
@@ -850,7 +1111,7 @@ mod tests {
                 }
                 let size = light.fit(looks);
                 let mut sheet = crate::dj::Dj::new(5).sheet(size, 0.0, 1.0);
-                light.draw(&mut sheet, &[Coat { look: looks[1], tones: crate::look::rainbow(), full: 0.0, role: Role::Stays, pass: (1.0, 0, 0.0), wild: 0.0 }]).unwrap();
+                light.draw(&mut sheet, &[Coat { look: looks[1], tones: crate::look::rainbow(), full: 0.0, role: Role::Stays, pass: (1.0, 0, 0.0), wild: 0.0, old: false }]).unwrap();
                 let is = unsafe { light.swap.GetDesc1() }.unwrap();
                 assert_eq!((is.Width as f32, is.Height as f32), size, "{w} x {h}, step {step}");
                 assert!((size.0 / size.1 / (w / h) - 1.0).abs() < 0.01, "{size:?} is bent on {w} x {h}");

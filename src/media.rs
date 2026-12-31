@@ -17,6 +17,7 @@ use windows::Win32::Foundation::ERROR_TIMEOUT;
 use windows::Win32::System::Com::StructuredStorage::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_BLOB;
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::UI::Shell::SHCreateMemStream;
@@ -52,6 +53,8 @@ pub struct Song {
     pub can_seek: bool,
     /// Which set of looks it gets, see `egg.rs`.
     pub set: usize,
+    /// What it is about, if its own words tell.
+    pub theme: Option<crate::cast::Family>,
     /// Whose kind of music may be asked about, see `genre.rs`.
     pub by: Option<Arc<str>>,
 }
@@ -267,7 +270,7 @@ impl Drop for Watch {
         let _ = self.session.RemoveTimelinePropertiesChanged(self.tokens[1]);
     }
 }
-type About = (String, String, Option<Arc<Cover>>, usize, Option<Arc<str>>);
+type About = (String, String, Option<Arc<Cover>>, (usize, Option<crate::cast::Family>), Option<Arc<str>>);
 fn read(s: &Session, (title, artist, cover, set, by): &About) -> Result<Song> {
     let i = s.GetPlaybackInfo()?;
     let (c, t, playing) = (i.Controls()?, s.GetTimelineProperties()?, plays(s));
@@ -279,7 +282,7 @@ fn read(s: &Session, (title, artist, cover, set, by): &About) -> Result<Song> {
     Ok(Song {
         title: title.clone(), artist: artist.clone(), cover: cover.clone(), playing,
         position: (t.Position()?.Duration as f64 / TICKS + age).max(0.0), duration: end.max(0.0), at: Instant::now(),
-        can_next: c.IsNextEnabled()?, can_prev: c.IsPreviousEnabled()?, can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0, set: *set, by: by.clone(),
+        can_next: c.IsNextEnabled()?, can_prev: c.IsPreviousEnabled()?, can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0, set: set.0, theme: set.1, by: by.clone(),
     })
 }
 /// Follows the one that plays; if several do, the one Windows calls the current one.
@@ -289,7 +292,7 @@ pub fn follow(tell: impl Fn(Option<Song>) + Send + 'static) -> Sender<Cmd> {
     thread("media", move || {
         let Some(m) = manager() else { return };
         told_of_players(&m, &own);
-        let (mut all, mut watch, mut song): (Vec<Player>, Option<Watch>, About) = (vec![], None, (String::new(), String::new(), None, 0, None));
+        let (mut all, mut watch, mut song): (Vec<Player>, Option<Watch>, About) = (vec![], None, (String::new(), String::new(), None, (0, None), None));
         // Has a missing cover been asked for a second time?
         let mut again = false;
         let (mut some, mut new, mut wish) = (true, false, None);
@@ -330,6 +333,7 @@ pub fn follow(tell: impl Fn(Option<Song>) + Send + 'static) -> Sender<Cmd> {
                         let set = crate::egg::set(&title, &[&artist, &whole], &album);
                         // Those with drawings of their own need no more to go by.
                         let by = crate::genre::artist(&artist, &album).filter(|_| set == 0).map(Arc::from);
+                        let set = (set, crate::genre::hint(&title, &artist, &album).filter(|_| set == 0));
                         if !(same && song.2.as_deref() == c.as_ref()) {
                             again &= same;
                             song = (title, artist, c.map(Arc::new), set, by);
@@ -358,7 +362,7 @@ pub fn made_up(file: &str) -> Song {
     let title = if long { "Everything I Wanted to Tell You Before the Lights Came On" } else { "Lamps Along the Harbour" };
     let set = std::env::var("TYTO_EGG").map_or(0, |v| v.parse().unwrap_or(1));
     let title = std::env::var("TYTO_TITLE").unwrap_or(title.into());
-    Song { set, title, artist: ["Night Ferry", "Lil Darkie", "Don Toliver"][set].into(), cover, playing: true, position: 74.0, duration: 212.0, at: Instant::now(), can_next: true, can_prev: true, can_seek: true, by: std::env::var("TYTO_BY").ok().map(Arc::from) }
+    Song { set, theme: None, title, artist: ["Night Ferry", "Lil Darkie", "Don Toliver"][set].into(), cover, playing: true, position: 74.0, duration: 212.0, at: Instant::now(), can_next: true, can_prev: true, can_seek: true, by: std::env::var("TYTO_BY").ok().map(Arc::from) }
 }
 
 /// Writes down for a while what the ear makes of the music, to set its marks by real songs.
@@ -452,7 +456,8 @@ pub fn probe() -> i32 {
             });
             if i % 50 == 49 {
                 let d = &all[1];
-                out += &format!("{:.0};{:.2};{:.2};{:.2};{:.2};{:.2};{};{};{};{}\n", (i + 1) as f32 / 50.0, h.energy, h.warm, h.flow, d.bands[0], h.sure, h.parts, h.drops, LOOKS[all[0].to].0, LOOKS[d.to].0);
+                let leads = (0..h.focus.len()).filter(|r| h.focus[*r] > 0.0).max_by(|a, b| h.focus[*a].total_cmp(&h.focus[*b])).map_or("-", |r| ["deep", "kick", "snare", "hats", "voice"][r]);
+                out += &format!("{:.0};{:.2};{:.2};{:.2};{:.2};{:.2};{};{};{};{};{leads}\n", (i + 1) as f32 / 50.0, h.energy, h.warm, h.flow, d.bands[0], h.sure, h.parts, h.drops, LOOKS[all[0].to].0, LOOKS[d.to].0);
                 let _ = std::fs::write(&to, &out);
                 // What the ear learns from, in the form `learn.py` reads.
                 let t = (i + 1) / 50;
@@ -620,7 +625,9 @@ fn late(e: &IMMDeviceEnumerator) -> Duration {
 /// All channels as one. Headphones that pretend to have eight get music on two of them; the silent ones do not count.
 fn together(frame: &[f32]) -> f32 {
     let (sum, loud) = frame.iter().filter(|s| **s != 0.0).fold((0.0, 0), |(sum, n), s| (sum + s, n + 1));
-    sum / loud.max(frame.len().min(2)) as f32
+    let v = sum / loud.max(frame.len().min(2)) as f32;
+    // A driver may hand over what is no number at all, and that would stay in every filter for good.
+    if v.is_finite() { v.clamp(-8.0, 8.0) } else { 0.0 }
 }
 /// Says that Windows has the sound ready.
 #[implement(IActivateAudioInterfaceCompletionHandler)]
@@ -659,7 +666,7 @@ fn at_the_source() -> Result<(IAudioClient, usize, f32)> {
         how.ok()?;
         let c: IAudioClient = c.ok_or_else(Error::empty)?.cast()?;
         let f = WAVEFORMATEX { wFormatTag: 3, nChannels: 2, nSamplesPerSec: 48000, nAvgBytesPerSec: 48000 * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
-        c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, &f, None)?;
+        c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 2_000_000, 0, &f, None)?;
         Ok((c, 2, 48000.0))
     }
 }
@@ -697,15 +704,20 @@ fn capture(me: u32, listens: bool) -> Result<()> {
             }
         };
         let cap: IAudioCaptureClient = c.GetService()?;
+        // Told as soon as there is sound, instead of looking for it now and then.
+        let comes = if here.is_none() { let e = Owned::new(CreateEventW(None, false, false, None)?); c.SetEventHandle(*e)?; Some(e) } else { None };
         c.Start()?;
         let (mut ring, mut at, mut dance, mut fine) = (vec![0f32; N], 0, Dance::<BANDS>::default(), Dance::<BARS>::default());
         let (mut ear, mut song, mut last) = (Ear::default(), ANEW.load(Relaxed), Instant::now());
         // What was heard and is not to be shown yet.
         let (mut past, mut late, mut asked) = (std::collections::VecDeque::<(Instant, Heard)>::new(), late(&e), Instant::now());
         let mut there = Presence { on: SOUNDS.load(Relaxed), other: 0.0 };
+        let (mut any, mut new, mut loudest, mut fresh, mut told_) = (false, 0, 0f32, 0, Heard::REST);
         while LISTENING.load(Relaxed) == me {
-            std::thread::sleep(Duration::from_secs_f32(if listens { HOP } else { DOOR }));
-            let (mut any, mut new, mut loudest) = (false, 0, 0f32);
+            match &comes {
+                Some(e) if listens => { WaitForSingleObject(**e, (HOP * 1000.0) as u32); }
+                _ => std::thread::sleep(Duration::from_secs_f32(if listens { HOP / 2.0 } else { DOOR })),
+            }
             while cap.GetNextPacketSize()? > 0 {
                 let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
                 cap.GetBuffer(&mut p, &mut n, &mut flags, None, None)?;
@@ -717,7 +729,18 @@ fn capture(me: u32, listens: bool) -> Result<()> {
                 }
                 any |= n > 0 && !silent;
                 new += n as usize;
+                fresh += n as usize;
                 cap.ReleaseBuffer(n)?;
+            }
+            // A hit is passed on at once, the rest of what there is to know every fiftieth of a second.
+            let hit = listens && any && fresh > 0 && ear.quick(&ring, at, fresh, rate);
+            fresh = 0;
+            if listens && last.elapsed().as_secs_f32() < 0.8 * HOP {
+                if hit && LISTENING.load(Relaxed) == me {
+                    (told_.beats, told_.kick) = (ear.beats, ear.kick);
+                    if late.is_zero() { *HEARD.lock().unwrap() = told_ } else { past.push_back((Instant::now(), told_)) }
+                }
+                continue;
             }
             if std::mem::replace(&mut song, ANEW.load(Relaxed)) != ANEW.load(Relaxed) {
                 ear.anew();
@@ -729,16 +752,18 @@ fn capture(me: u32, listens: bool) -> Result<()> {
                 told(on);
             }
             if !listens {
+                (any, new, loudest) = (false, 0, 0.0);
                 continue;
             }
             // While nothing plays Windows hands over nothing at all.
             if new > 0 { ear.step(&ring, at, new, rate) } else { ear.idle(dt) }
-            let (bands, bars) = if any { (dance.step(bands(ear.mag(), rate)), fine.step(bars(ear.mag(), rate))) } else { (dance.step([SILENCE; BANDS]), fine.step([SILENCE; BARS])) };
+            let (bands, bars) = if any { (dance.within(bands(ear.moving(), rate), bands(ear.mag(), rate)), fine.within(bars(ear.moving(), rate), bars(ear.mag(), rate))) } else { (dance.step([SILENCE; BANDS]), fine.step([SILENCE; BARS])) };
             if LISTENING.load(Relaxed) == me {
                 if asked.elapsed() > ASK {
                     (late, asked) = (self::late(&e), Instant::now());
                 }
-                past.push_back((last, Heard { bands, bars, ..ear.tell() }));
+                told_ = Heard { bands, bars, ..ear.tell() };
+                past.push_back((last, told_));
                 while past.len() > 1 && past[1].0.elapsed() >= late {
                     past.pop_front();
                 }
@@ -750,6 +775,7 @@ fn capture(me: u32, listens: bool) -> Result<()> {
                     *SIGNS_NOW.lock().unwrap() = ear.signs();
                 }
             }
+            (any, new, loudest) = (false, 0, 0.0);
             // Nothing to hear for two seconds: is it playing somewhere else by now?
             if let Some(here) = here.as_ref().filter(|_| dance.quiet > 0 && dance.quiet % 100 == 0) {
                 if id(&output(&e)?)? != *here {
@@ -766,6 +792,8 @@ const SILENCE: f32 = -120.0;
 const SPAN: f32 = 22.0;
 /// Anything whose peaks are lower than this is shown as quiet, not blown up.
 const FAINT: f32 = -38.0;
+/// How much lower than all of the sound a part of it may peak and still count as loud, in dB.
+const PART: f32 = 6.0;
 /// Turns loudness into the height of the bars.
 struct Dance<const K: usize> {
     /// The loudest each band has been lately.
@@ -781,9 +809,13 @@ impl<const K: usize> Default for Dance<K> {
 impl<const K: usize> Dance<K> {
     /// Called about 50 times a second.
     fn step(&mut self, db: [f32; K]) -> [f32; K] {
-        for (t, db) in self.top.iter_mut().zip(db) {
+        self.within(db, db)
+    }
+    /// A part of the sound, seen against all of it: the little that is left of a voice stays little.
+    fn within(&mut self, db: [f32; K], all: [f32; K]) -> [f32; K] {
+        for ((t, db), all) in self.top.iter_mut().zip(db).zip(all) {
             // It takes some ten seconds to get used to a quieter song.
-            *t = (*t - 0.06).max(db).max(FAINT);
+            *t = (*t - 0.06).max(db).max(all - PART).max(FAINT);
         }
         let loudest = self.top.iter().copied().fold(FAINT, f32::max);
         for ((o, db), t) in self.out.iter_mut().zip(db).zip(self.top) {
@@ -818,8 +850,19 @@ fn bands(mag: &[f32], rate: f32) -> [f32; BANDS] {
     })
 }
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    #[test]
+    fn what_is_no_number_is_silence() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(together(&[bad, 0.4]), 0.0);
+        }
+        assert_eq!(together(&[f32::MAX, f32::MAX]), 0.0);
+        assert_eq!(together(&[1e9, 0.0]), 8.0);
+        assert_eq!(together(&[0.5, 0.3]), 0.4);
+        // On two of eight channels it is as loud as on two.
+        assert_eq!(together(&[0.5, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), 0.4);
+    }
     #[test]
     fn a_tone_lights_up_its_band() {
         for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {
@@ -863,6 +906,75 @@ mod tests {
             all.iter().copied().fold(0.0, f32::max) - all.iter().copied().fold(1.0, f32::min)
         };
         assert!(way(-30.0) > 0.2 && (way(-30.0) - way(-3.0)).abs() < 0.1, "{} {}", way(-30.0), way(-3.0));
+    }
+    use crate::ear::tests::{made, noise, plucked, tone};
+    /// Somebody sings: a throat with formants, four syllables in a second and a half, a trembling pitch, and an S now and then.
+    pub fn sung(t: f32, hz: f32, s: &mut u32) -> f32 {
+        let (n, k) = ((t / 0.37) as usize, t % 0.37);
+        let note = hz * [1.0, 1.122, 1.26, 1.122, 0.891, 1.0][n % 6];
+        let swell = (k / 0.05).min(1.0) * ((0.35 - k) / 0.06).clamp(0.0, 1.0);
+        let (a, b) = [(700.0, 1200.0), (400.0, 2100.0), (500.0, 900.0), (300.0, 2500.0)][n % 4];
+        let turn = note * t + note * 0.02 / 5.5 / std::f32::consts::TAU * tone(t, 5.5);
+        let throat: f32 = (1..=(4200.0 / note) as usize).map(|i| {
+            let f = i as f32 * note;
+            let near = |c: f32, w: f32| 1.0 / (1.0 + ((f - c) / w).powi(2));
+            (std::f32::consts::TAU * (turn * i as f32).fract()).sin() * (0.12 + near(a, 130.0) + 0.6 * near(b, 180.0)) / (i as f32).sqrt()
+        }).sum();
+        let s_ = if n % 3 == 1 && k < 0.07 { noise(s) * 0.10 } else { 0.0 };
+        throat * swell * 0.30 + s_
+    }
+    fn drums(t: f32, s: &mut u32) -> f32 {
+        let (k, h) = (t % 1.0, t % 0.25);
+        let kick = tone(k, 52.0 + 60.0 * (-30.0 * k).exp()) * (-11.0 * k).exp();
+        let snare = noise(s) * (-20.0 * ((t + 0.5) % 1.0)).exp();
+        0.75 * kick + 0.40 * snare + 0.12 * noise(s) * (-60.0 * h).exp()
+    }
+    /// The heights of the fine bars, and how many beats, of the last seconds.
+    fn dance(pcm: &[f32], only: bool) -> (Vec<[f32; BARS]>, u32) {
+        let (mut ear, mut fine, mut out) = (Ear::default(), Dance::<BARS>::default(), vec![]);
+        ear.all = !only;
+        let mut first = 0;
+        for (i, at) in (0..pcm.len() - N).step_by(960).enumerate() {
+            ear.quick(&pcm[at..at + N], 0, 960, 48000.0);
+            ear.step(&pcm[at..at + N], 0, 960, 48000.0);
+            let b = fine.within(bars(ear.moving(), 48000.0), bars(ear.mag(), 48000.0));
+            if i == 400 { first = ear.beats }
+            if i >= 400 { out.push(b) }
+        }
+        (out, ear.beats - first)
+    }
+    fn alike(a: &[[f32; BARS]], b: &[[f32; BARS]], r: std::ops::Range<usize>) -> f32 {
+        let line = |v: &[[f32; BARS]]| v.iter().map(|b| b[r.clone()].iter().sum::<f32>() / r.len() as f32).collect::<Vec<_>>();
+        let (a, b) = (line(a), line(b));
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+        let (ma, mb) = (mean(&a), mean(&b));
+        let (ab, aa, bb) = a.iter().zip(&b).fold((0.0, 1e-9f32, 1e-9f32), |(x, y, z), (p, q)| (x + (p - ma) * (q - mb), y + (p - ma).powi(2), z + (q - mb).powi(2)));
+        ab / (aa * bb).sqrt()
+    }
+    /// How high the bars of the middle stand where no drum is struck.
+    fn left(v: &[[f32; BARS]]) -> f32 {
+        let all: Vec<f32> = v.iter().enumerate().filter(|(i, _)| { let k = (*i % 50) as f32 / 50.0 % 0.5; (0.26..0.44).contains(&k) }).map(|(_, b)| b[8..19].iter().sum::<f32>() / 11.0).collect();
+        all.iter().sum::<f32>() / all.len() as f32
+    }
+    #[test]
+    fn it_dances_to_the_drums_and_not_to_the_singer() {
+        let alone = dance(&made(20.0, drums), true);
+        for hz in [115.0, 230.0, 420.0] {
+            let song = made(20.0, |t, s| drums(t, s) + sung(t, hz, s));
+            let (all, beat) = (dance(&song, false), dance(&song, true));
+            let (was, is) = (alike(&all.0, &alone.0, 8..19), alike(&beat.0, &alone.0, 8..19));
+            println!("{hz} Hz: like the drums alone {was:.2} -> {is:.2}; stands between them {:.2} -> {:.2} (drums alone {:.2}); beats {} -> {}, drums alone {}", left(&all.0), left(&beat.0), left(&alone.0), all.1, beat.1, alone.1);
+            assert!(is > 0.5 && is > was + 0.3 && left(&beat.0) < 0.12 && beat.1.abs_diff(alone.1) <= 4, "{hz}");
+        }
+    }
+    #[test]
+    fn without_drums_the_melody_still_moves() {
+        let range = |v: &[[f32; BARS]]| { let l: Vec<f32> = v.iter().map(|b| b.iter().sum::<f32>() / BARS as f32).collect(); l.iter().copied().fold(0.0, f32::max) - l.iter().copied().fold(1.0, f32::min) };
+        for (what, song) in [("strings", made(20.0, plucked)), ("a singer alone", made(20.0, |t, s| sung(t, 230.0, s))), ("a singer and strings", made(20.0, |t, s| sung(t, 230.0, s) * 0.7 + plucked(t, s)))] {
+            let (all, beat) = (dance(&song, false), dance(&song, true));
+            println!("{what}: moves {:.2} -> {:.2}, beats {} -> {}", range(&all.0), range(&beat.0), all.1, beat.1);
+            assert!(range(&beat.0) > 0.8 * range(&all.0), "{what} stands still");
+        }
     }
     #[test]
     fn wishes_do_not_wait() {

@@ -16,8 +16,9 @@ Keeps your graphics card's memory for games, on any gaming laptop with Windows. 
 - **A look at your laptop.** Chips, memory modules and refresh rate, with a hint when speed lies idle, such as a single memory
   module or a screen that does not run at its best rate.
 - **File wheel.** Hold the pointer at the left edge for recent files, folders by kind and your most used apps.
-- **Music light.** Listens to the song and picks one of 114 scenes that suits it: fractals, geometry, retro screens, rooms to
-  fly through. Changes land on the beat. It rests while the sound comes from another device.
+- **Music light.** Listens to the song and picks one of over 250 scenes that suits it: Indian patterns, video games, anime,
+  geometry, fractals, and nearly 80 rooms to fly through. It follows whatever hits hardest, be it the bass, the snare or the
+  voice, and changes land on the beat. It rests while the sound comes from another device.
 - **Yours to set.** How long to hold, how long things stay, how fast scenes move and how hard the beat hits.
 - **Smooth, if you want it.** One button gets the [Smooth](https://github.com/fursonek/smooth) taskbar from its own page and
   checks the file before it runs.

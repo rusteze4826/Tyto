@@ -167,8 +167,8 @@ impl Slider {
         go(&self.props, h!("o"), None, if by == 0.0 { 0.0 } else { give(by) * self.scale }, on, Duration::ZERO)
     }
     /// The next moment of the light. In the hand it stays with the finger.
-    pub fn step(&self, time: f32, beat: f32, held: bool) -> Result<()> {
-        self.props.InsertScalar(h!("c"), if held { 1.0 } else { (time / CHASE).fract() * 1.7 })?;
+    pub fn step(&self, time: f64, beat: f32, held: bool) -> Result<()> {
+        self.props.InsertScalar(h!("c"), if held { 1.0 } else { (time / CHASE as f64).fract() as f32 * 1.7 })?;
         self.props.InsertScalar(h!("b"), beat)
     }
     /// No light runs while nothing plays.

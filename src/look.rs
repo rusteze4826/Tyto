@@ -232,7 +232,8 @@ pub fn tones(rgba: &[u8]) -> Option<[Color; 5]> {
 /// The accent that Windows has from the wallpaper, and its nearest relatives.
 pub fn relatives(accent: Color) -> [Color; 5] {
     let (h, s, l) = accent.hsl();
-    [(-14.0, -0.05), (-6.0, 0.04), (0.0, 0.0), (3.0, 0.10), (7.0, 0.02)].map(|(d, k)| if s < 0.1 { Color::from_hsl(225.0, 0.2, 0.7 + k) } else { light(h + d, s, l + k) })
+    // A grey one stays as grey as it is.
+    [(-14.0, -0.05), (-6.0, 0.04), (0.0, 0.0), (3.0, 0.10), (7.0, 0.02)].map(|(d, k)| if s < 0.1 { Color::from_hsl(h, s, 0.7 + k) } else { light(h + d, s, l + k) })
 }
 /// All around, evenly.
 pub fn rainbow() -> [Color; 5] {

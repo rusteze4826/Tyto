@@ -18,6 +18,7 @@ pub struct Corner {
     /// Its origin is the corner itself.
     pub visual: ContainerVisual,
     fill: SpriteVisual,
+    tint: CompositionColorBrush,
     _soft: Layer,
 }
 impl Corner {
@@ -48,7 +49,10 @@ impl Corner {
         };
         one(0.2)?;
         let fill = one(0.8)?;
-        Ok(Corner { visual, fill, _soft: light })
+        Ok(Corner { visual, fill, tint, _soft: light })
+    }
+    pub fn color(&self, col: Color) -> Result<()> {
+        self.tint.SetColor(ui_color(col))
     }
     /// Shows itself and is full after `time`. It says how long, so it fills evenly, and also where motion is reduced.
     pub fn fill(&self, time: Duration, quick: Duration) -> Result<()> {

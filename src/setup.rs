@@ -84,6 +84,17 @@ pub fn program() -> PathBuf {
 fn installed() -> Option<String> {
     program().is_file().then(|| sys::Key::open(HKEY_CURRENT_USER, &entry()).and_then(|k| k.text("DisplayVersion")).unwrap_or_default())
 }
+/// Windows lists it under Installed apps. When it has updated itself, the number there is that of the old one until this is called.
+pub fn listed_as_it_is() {
+    let own = sys::exe();
+    let Some(k) = sys::Key::open(HKEY_CURRENT_USER, &entry()) else { return };
+    let ours = k.text("DisplayIcon").is_some_and(|i| i.eq_ignore_ascii_case(&own));
+    if ours && k.text("DisplayVersion").as_deref() != Some(app::VERSION) {
+        if let Some(k) = sys::Key::create(HKEY_CURRENT_USER, &entry()) {
+            k.set_text("DisplayVersion", app::VERSION);
+        }
+    }
+}
 /// Another copy that opens with Windows, whose settings are to come along.
 fn elsewhere() -> Option<PathBuf> {
     let c = sys::Key::open(HKEY_CURRENT_USER, boot::RUN)?.text(boot::LISTED)?;

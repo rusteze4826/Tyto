@@ -3,7 +3,7 @@ use crate::host::own;
 use windows::core::*;
 
 pub const NAME: &str = "Tyto";
-pub const VERSION: &str = "6.0.1";
+pub const VERSION: &str = "6.1.0";
 pub const FILE: &str = "Tyto.exe";
 /// What a release is made of: the program, which installs itself, and the note that says it is genuine.
 pub const SETUP: &str = "Tyto-Setup.exe";

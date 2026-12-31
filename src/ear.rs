@@ -8,6 +8,7 @@
 //!
 //! The sound comes in 50 times a second; the finer look at it, for chords and tempo, is taken five times and twice a second.
 use crate::brain;
+use crate::focus::{levels, Focus, Quick, RANGES, VOICE};
 use std::f32::consts::TAU;
 use std::sync::Mutex;
 
@@ -36,9 +37,11 @@ pub struct Heard {
     /// Count the new parts of the song, and the moments when everything sets in at once.
     pub parts: u32,
     pub drops: u32,
+    /// How much the deep bass, the kick, the snare, the hats and the voice lead, all 0 while nothing does, see `focus.rs`.
+    pub focus: [f32; RANGES],
 }
 impl Heard {
-    pub const REST: Heard = Heard { bands: [0.0; BANDS], bars: [0.0; BARS], beats: 0, kick: 0.0, energy: 0.35, warm: 0.5, flow: 0.6, lift: 0.0, every: 0.5, phase: 0.0, sure: 0.0, parts: 0, drops: 0 };
+    pub const REST: Heard = Heard { bands: [0.0; BANDS], bars: [0.0; BARS], beats: 0, kick: 0.0, energy: 0.35, warm: 0.5, flow: 0.6, lift: 0.0, every: 0.5, phase: 0.0, sure: 0.0, parts: 0, drops: 0, focus: [0.0; RANGES] };
 }
 pub static HEARD: Mutex<Heard> = Mutex::new(Heard::REST);
 
@@ -115,6 +118,15 @@ pub const SIGNS: usize = 14 + 8 + 6 + 3;
 
 pub struct Ear {
     fast: Spectrum,
+    /// Takes the beats out of it. What kind of music it is is still judged by all of it. `all` leaves the singing in, for tests.
+    drums: crate::drums::Drums,
+    pub all: bool,
+    /// How long ago the last beat was in all of it.
+    any_since: f32,
+    pub focus: Focus,
+    quick: Quick,
+    /// How hard the beats usually are here.
+    hard: f32,
     fine: Spectrum,
     was: [f32; BARS],
     /// The loudest part lately: everything counts in relation to it.
@@ -176,7 +188,7 @@ pub struct Ear {
 impl Default for Ear {
     fn default() -> Ear {
         Ear {
-            fast: Spectrum::new(N), fine: Spectrum::new(FINE), was: [0.0; BARS], top: 1e-4, bass: 0.0, news: 0.0, high: 0.0, flat: -22.0, share: 0.0, centre: 10.0, hits: 1.0, colour: [0.0; 8], stirs: [0.0; 6], voice: (3.0, 0.3, 0.1), said: (0.0, 0.0, false), peaks: [(0.0, 0.0); PEAKS], at: 0, now: (0.0, 0.0, 0.0),
+            fast: Spectrum::new(N), all: false, drums: Default::default(), any_since: 1.0, focus: Default::default(), quick: Default::default(), hard: 0.6, fine: Spectrum::new(FINE), was: [0.0; BARS], top: 1e-4, bass: 0.0, news: 0.0, high: 0.0, flat: -22.0, share: 0.0, centre: 10.0, hits: 1.0, colour: [0.0; 8], stirs: [0.0; 6], voice: (3.0, 0.3, 0.1), said: (0.0, 0.0, false), peaks: [(0.0, 0.0); PEAKS], at: 0, now: (0.0, 0.0, 0.0),
             low: vec![0.0; FINE], low_at: 0, sum: (0.0, 0), seen: vec![], tonal: -20.0, steady: 0.8, chords: [0.0; 12], clear: 2.0, look: 0.0,
             env: [0.0; NEWS], env_at: 0, step: (0.0, 0.0), every: 0.5, phase: 0.0, sure: 0.0, tempo: 0.0,
             pages: vec![], page: ([0.0; TALL], 0.0), usual: None, lift: 0.0, parts: 0, drops: 0, since_part: 0.0, since_drop: 9.0, novel: (0.0, 0.0), heard: 0.0, since: 1.0, energy: 0.35, warm: 0.5, flow: 0.6, beats: 0, kick: 0.0,
@@ -184,6 +196,18 @@ impl Default for Ear {
     }
 }
 impl Ear {
+    /// The same as `step`, but only listens for a hit, and tells whether there was one. Called as soon as there is any sound;
+    /// what `step` finds out about it comes after.
+    pub fn quick(&mut self, ring: &[f32], at: usize, new: usize, rate: f32) -> bool {
+        let new = new.min(N);
+        let hit = self.quick.step((N - new..N).map(|i| ring[(at + i) & (N - 1)]), rate, self.focus.leads) && self.since > 0.2;
+        if hit {
+            self.beats = self.beats.wrapping_add(1);
+            // As hard as they are here, more or less: how hard this one is can only be told when it is over.
+            (self.kick, self.since) = ((0.9 * self.hard).max(0.4), 0.0);
+        }
+        hit
+    }
     /// `ring` holds the last `N` samples, the oldest at `at`; the last `new` of them have not been here before.
     pub fn step(&mut self, ring: &[f32], at: usize, new: usize, rate: f32) {
         let dt = new as f32 / rate;
@@ -202,6 +226,7 @@ impl Ear {
         }
         let power = power / new.min(N) as f32;
         self.since += dt;
+        self.any_since += dt;
         // The beat goes on in the pauses.
         self.phase = (self.phase + dt / self.every).fract();
         if peak < 1e-4 {
@@ -214,6 +239,8 @@ impl Ear {
         let hz = rate / N as f32;
         let mag = self.fast.of(ring, at);
         let part = parts(mag, rate);
+        self.drums.step(mag, rate, dt, if self.all { 1.0 } else { self.focus.share[VOICE] });
+        let level = levels(|i| self.drums.both(i, mag), rate);
         self.top = part.iter().copied().fold(self.top * (1.0 - 0.08 * dt), f32::max).max(1e-6);
         let tall = part.map(|m| (1.0 + 60.0 * m / self.top).ln());
         let was = self.was;
@@ -222,13 +249,24 @@ impl Ear {
         self.was = tall;
         // A beat stands out from what has come lately, and two never lie closer together than a fifth of a second.
         let to = |v: &mut f32, now: f32, slow: f32| *v += (now - *v) * (dt / slow).min(1.0);
-        let hit = bass > self.bass * 1.9 + 0.16 && self.since > 0.2;
+        let stands_out = |now: f32, usual: f32, since: f32| now > usual * 1.9 + 0.16 && since > 0.2;
+        let hit = stands_out(bass, self.bass, self.any_since);
         if hit {
-            self.beats = self.beats.wrapping_add(1);
-            self.kick = between(bass - self.bass, 0.0, 1.1).max(0.35);
-            self.since = 0.0;
+            self.any_since = 0.0;
         }
         to(&mut self.hits, if hit { 1.0 / dt } else { 0.0 }, 4.0);
+        let (struck, usual) = self.focus.step(level, dt, (self.parts, self.drops));
+        if stands_out(struck, usual, self.since) {
+            self.beats = self.beats.wrapping_add(1);
+            self.kick = between(struck - usual, 0.0, 1.1).max(0.35);
+            self.hard += (self.kick - self.hard) * 0.3;
+            self.since = 0.0;
+        } else if self.since < 0.07 && struck > usual * 1.9 + 0.16 {
+            // It has been told already, and was harder than it seemed at first.
+            let kick = between(struck - usual, 0.0, 1.1).max(0.35);
+            self.hard += (kick - self.hard) * 0.3;
+            self.kick = self.kick.max(kick);
+        }
         to(&mut self.bass, bass, 0.9);
         to(&mut self.news, all, 2.5);
         to(&mut self.high, high, 2.5);
@@ -449,6 +487,10 @@ impl Ear {
     pub fn mag(&self) -> &[f32] {
         &self.fast.mag
     }
+    /// The same of what the light is to move with.
+    pub fn moving(&self) -> &[f32] {
+        self.drums.mag()
+    }
     /// Another song has begun.
     pub fn anew(&mut self) {
         (self.heard, self.usual, self.since_part, self.novel) = (0.0, None, 0.0, (0.0, 0.0));
@@ -457,10 +499,11 @@ impl Ear {
         self.chords = [0.0; 12];
         self.energy = self.energy.min(0.45);
         self.parts = self.parts.wrapping_add(1);
+        self.focus.anew();
     }
     /// Everything there is to say, except for the levels.
     pub fn tell(&self) -> Heard {
-        Heard { beats: self.beats, kick: self.kick, energy: self.energy, warm: self.warm, flow: self.flow, lift: self.lift, every: self.every, phase: self.phase, sure: self.sure, parts: self.parts, drops: self.drops, ..Heard::REST }
+        Heard { focus: if self.focus.leads.is_some() { self.focus.share } else { [0.0; RANGES] }, beats: self.beats, kick: self.kick, energy: self.energy, warm: self.warm, flow: self.flow, lift: self.lift, every: self.every, phase: self.phase, sure: self.sure, parts: self.parts, drops: self.drops, ..Heard::REST }
     }
 }
 /// The spectrum in so many parts, evenly spaced to the ear.
@@ -478,6 +521,7 @@ pub fn parts(mag: &[f32], rate: f32) -> [f32; BARS] {
 pub fn hear(pcm: &[f32], rate: f32, mut each: impl FnMut(f32, &Ear)) -> Ear {
     let (mut ear, hop) = (Ear::default(), (rate / 50.0) as usize);
     for (i, at) in (0..pcm.len().saturating_sub(N)).step_by(hop).enumerate() {
+        ear.quick(&pcm[at..at + N], 0, hop, rate);
         ear.step(&pcm[at..at + N], 0, hop, rate);
         each((i + 1) as f32 * 0.02, &ear);
     }
@@ -485,20 +529,20 @@ pub fn hear(pcm: &[f32], rate: f32, mut each: impl FnMut(f32, &Ear)) -> Ear {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
-    fn made(long: f32, f: impl Fn(f32, &mut u32) -> f32) -> Vec<f32> {
+    pub fn made(long: f32, f: impl Fn(f32, &mut u32) -> f32) -> Vec<f32> {
         let mut seed = 7;
         (0..(long * 48000.0) as usize).map(|i| f(i as f32 / 48000.0, &mut seed)).collect()
     }
-    fn noise(s: &mut u32) -> f32 {
+    pub fn noise(s: &mut u32) -> f32 {
         *s = s.wrapping_mul(1664525).wrapping_add(1013904223);
         (*s >> 8) as f32 / (1 << 23) as f32 - 1.0
     }
-    fn tone(t: f32, hz: f32) -> f32 {
+    pub fn tone(t: f32, hz: f32) -> f32 {
         (TAU * (hz * t).fract()).sin()
     }
-    fn plucked(t: f32, _: &mut u32) -> f32 {
+    pub fn plucked(t: f32, _: &mut u32) -> f32 {
         let (n, k) = ((t / 0.75) as usize, t % 0.75);
         let hz = [220.0, 277.2, 329.6, 440.0][n % 4];
         (tone(t, hz) + 0.3 * tone(t, hz * 2.0)) * 0.3 * (-3.0 * k).exp()

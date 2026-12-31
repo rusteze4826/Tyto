@@ -67,6 +67,7 @@ pub fn told() -> String {
 pub fn started() -> Option<String> {
     let old = Path::new(&sys::exe()).with_extension("old");
     let _ = std::fs::remove_file(old);
+    crate::setup::listed_as_it_is();
     let was = read()["Runs"].as_str().map(String::from);
     if was.as_deref() == Some(app::VERSION) {
         return None;
@@ -260,7 +261,8 @@ pub fn fetch() -> String {
     });
     match r {
         Ok(None) => format!("{} is the newest version.", app::VERSION),
-        Ok(Some(v)) => format!("Version {v} is in place and running. Close this window and open it again to see it."),
+        // What is told here is told by the old one. The new one opens its own window in the place of this, see `panel::renew`.
+        Ok(Some(v)) => format!("Version {v} is in place. This window opens again with it."),
         Err(e) => format!("There may be a new version, but {e}"),
     }
 }

@@ -7,15 +7,18 @@ mod app;
 mod boot;
 mod brain;
 mod cards;
+mod cast;
 #[cfg(feature = "shots")]
 mod check;
 mod corner;
 mod desk;
 mod dj;
+mod drums;
 mod ear;
 mod egg;
 mod fault;
 mod files;
+mod focus;
 mod genre;
 mod gpu;
 mod hand;
@@ -78,7 +81,7 @@ fn main() {
         #[cfg(feature = "shots")]
         (Some("--hear"), _) => media::probe(),
         #[cfg(feature = "shots")]
-        (Some("--light"), Some(to)) => if std::env::var_os("TYTO_MAKE").is_some() { light::making(to) } else if std::env::var_os("TYTO_FEEL").is_some() { light::feel(to) } else { light::pictures(to) }.is_err() as i32,
+        (Some("--light"), Some(to)) => if std::env::var_os("TYTO_EDGES").is_some() { light::edges(to) } else if std::env::var_os("TYTO_MAKE").is_some() { light::making(to) } else if std::env::var_os("TYTO_FEEL").is_some() { light::feel(to) } else { light::pictures(to) }.is_err() as i32,
         (Some("--look"), _) => {
             scout::run();
             0

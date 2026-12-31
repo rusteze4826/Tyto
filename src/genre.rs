@@ -3,6 +3,7 @@
 //! Only when it has been switched on, and once for each artist: the answer is kept beside the settings. What is sent is the name
 //! of the artist and that it is this program that asks. How the music feels is still up to the ear; the kind only helps `dj.rs`
 //! to choose among looks that suit it about equally.
+use crate::cast::{find, Family};
 use crate::dj::LOOKS;
 use crate::{app, state, sys, update};
 use serde_json::{json, Value};
@@ -40,12 +41,18 @@ enum Kind {
     Groove,
     Trippy,
     Pop,
+    Desi,
+    Anime,
+    Game,
 }
 use Kind::*;
 #[cfg(test)]
-const KINDS: [Kind; 9] = [Electric, Retro, Rap, Rock, Heavy, Calm, Groove, Trippy, Pop];
+const KINDS: [Kind; 12] = [Electric, Retro, Rap, Rock, Heavy, Calm, Groove, Trippy, Pop, Desi, Anime, Game];
 /// How a word of a genre begins, and what it is then. The first that fits counts, so the narrower ones come first.
 const WORDS: &[(&str, Kind)] = &[
+    ("bollywood", Desi), ("desi ", Desi), ("filmi", Desi), ("bhangra", Desi), ("punjabi", Desi), ("hindi", Desi), ("tamil", Desi), ("telugu", Desi), ("indian", Desi), ("hindustani", Desi), ("carnatic", Desi), ("qawwali", Desi), ("ghazal", Desi), ("sufi", Desi), ("indi pop", Desi), ("raga ", Desi),
+    ("anime", Anime), ("j pop", Anime), ("jpop", Anime), ("j rock", Anime), ("vocaloid", Anime), ("anison", Anime), ("kawaii", Anime), ("denpa", Anime), ("touhou", Anime), ("city pop", Anime),
+    ("chiptune", Game), ("8 bit", Game), ("8bit", Game), ("bitpop", Game), ("nintendocore", Game), ("video game", Game), ("videogame", Game), ("game music", Game), ("vgm", Game),
     ("lo fi", Calm), ("lofi", Calm), ("chill", Calm), ("downtempo", Calm),
     ("trip hop", Trippy), ("dream pop", Trippy), ("shoegaze", Trippy), ("blackgaze", Trippy), ("psychedel", Trippy), ("neo psychedel", Trippy), ("psytrance", Trippy), ("space rock", Trippy), ("stoner", Trippy), ("dub ", Trippy),
     ("synthwave", Retro), ("vaporwave", Retro), ("retrowave", Retro), ("outrun", Retro), ("synth pop", Retro), ("synthpop", Retro), ("new wave", Retro), ("darkwave", Retro), ("coldwave", Retro), ("italo disco", Retro), ("future funk", Retro),
@@ -57,21 +64,50 @@ const WORDS: &[(&str, Kind)] = &[
     ("disco", Groove), ("funk", Groove), ("soul", Groove), ("neo soul", Groove), ("r&b", Groove), ("rnb", Groove), ("rhythm and blues", Groove), ("jazz", Groove), ("blues", Groove), ("reggae ", Groove), ("ska", Groove), ("swing", Groove), ("bossa nova", Groove),
     ("ambient", Calm), ("classical", Calm), ("modern classical", Calm), ("neoclassical", Calm), ("piano", Calm), ("acoustic", Calm), ("singer songwriter", Calm), ("soundtrack", Calm), ("film score", Calm), ("new age", Calm), ("baroque", Calm), ("romantic", Calm), ("opera", Calm), ("choral", Calm), ("folk", Calm), ("country", Calm), ("ballad", Calm), ("slowcore", Calm),
     ("rock", Rock),
-    ("pop", Pop), ("k pop", Pop), ("j pop", Pop), ("latin", Pop), ("reggaeton", Pop), ("afrobeats", Pop), ("bollywood", Pop),
+    ("pop", Pop), ("k pop", Pop), ("latin", Pop), ("reggaeton", Pop), ("afrobeats", Pop),
 ];
 /// The looks that go with each, from calm to wild, so that there is one for every song.
 fn looks(k: Kind) -> &'static [&'static str] {
     match k {
-        Electric => &["orbs", "orbit", "chrome", "grid", "neon", "pillars", "ring", "prism", "beams", "disco", "wormhole", "gasket", "tunnel", "shards", "lasers", "shaft", "helix", "scope", "moire", "hyper", "cubes", "gyroid", "gates", "plasma", "blocks", "warp", "core"],
-        Retro => &["planet", "radar", "cassette", "ridges", "scope", "deco", "pyramids", "cubes", "gates", "warp", "flight", "lamps", "aero", "road", "skyline", "chrome", "neon", "grid", "city", "shift", "turbo", "drift", "exhaust"],
-        Rap => &["cassette", "radar", "pipework", "knot", "blocks", "plasma", "core", "puff", "lamps", "joint", "skyline", "smoke", "leaves", "city", "hive", "pistons", "embers", "exhaust", "volt", "storm"],
-        Rock => &["cells", "ridges", "scope", "lattice", "plasma", "warp", "lanterns", "rain", "orbit", "skyline", "ripples", "ribbons", "pillars", "hive", "beams", "embers", "burst", "fireworks", "volt", "storm"],
-        Heavy => &["radar", "pipework", "lattice", "gyroid", "plasma", "core", "warp", "rain", "smoke", "hall", "hive", "pistons", "embers", "tunnel", "volt", "temple", "storm", "burst", "glitch", "lasers", "shaft"],
-        Calm => &["nebula", "planet", "foil", "cells", "helix", "facets", "soap", "mercury", "snow", "tree", "silk", "lanterns", "rain", "lake", "aurora", "motes", "petals", "tide", "hall", "ribbons"],
-        Groove => &["foil", "cassette", "deco", "facets", "knot", "pyramids", "cubes", "mercury", "silk", "wipers", "lamps", "orbs", "smoke", "ribbons", "dial", "neon", "ring", "disco", "fireworks"],
-        Trippy => &["nebula", "foil", "cells", "helix", "quasi", "moire", "hyper", "gyroid", "soap", "aurora", "puff", "orbs", "tide", "shrooms", "leaves", "julia", "bulb", "mandala", "relic", "prism", "acid", "wormhole", "gasket", "tunnel"],
-        Pop => &["foil", "facets", "knot", "deco", "quasi", "cubes", "gates", "blocks", "lanterns", "petals", "orbs", "aero", "chrome", "ribbons", "neon", "grid", "crystal", "disco", "rainbow", "shards", "fireworks", "burst"],
+        Electric => &["orbs", "orbit", "chrome", "grid", "neon", "pillars", "ring", "prism", "beams", "disco", "wormhole", "gasket", "tunnel", "shards", "lasers", "shaft", "helix", "scope", "moire", "hyper", "cubes", "gyroid", "gates", "plasma", "blocks", "warp", "core", "truchet", "kaleido", "vortex", "mosaic", "bubbles", "mirrors", "twist", "gyro", "coils", "sigil", "hypno", "spiro", "slices", "alley", "clockwork"],
+        Retro => &["highway", "trails", "underpass", "staging", "overpass", "alley", "nightrail", "planet", "radar", "cassette", "ridges", "scope", "deco", "pyramids", "cubes", "gates", "warp", "flight", "lamps", "aero", "road", "skyline", "chrome", "neon", "grid", "city", "shift", "turbo", "drift", "exhaust"],
+        Rap => &["stacks", "crows", "candles", "traffic", "garage", "rims", "boom", "underpass", "alley", "cellar", "engine", "boost", "moths", "cassette", "radar", "pipework", "knot", "blocks", "plasma", "core", "puff", "lamps", "joint", "skyline", "smoke", "leaves", "city", "hive", "pistons", "embers", "exhaust", "volt", "storm"],
+        Rock => &["crows", "eruption", "comet", "canyon", "grinder", "stacks", "basalt", "thunder", "boom", "monoliths", "hearts", "skid", "cells", "ridges", "scope", "lattice", "plasma", "warp", "lanterns", "rain", "orbit", "skyline", "ripples", "ribbons", "pillars", "hive", "beams", "embers", "burst", "fireworks", "volt", "storm"],
+        Heavy => &["graves", "eruption", "grinder", "burner", "gears", "engine", "trench", "maw", "coils", "thunder", "clockwork", "basalt", "motor", "radar", "pipework", "lattice", "gyroid", "plasma", "core", "warp", "rain", "smoke", "hall", "hive", "pistons", "embers", "tunnel", "volt", "temple", "storm", "burst", "glitch", "lasers", "shaft"],
+        Calm => &["lotus", "kolam", "papercut", "coral", "comet", "spiro", "dunes", "reef", "skylamps", "isles", "koi", "monoliths", "jelly", "ghosts", "spirits", "cave", "nebula", "planet", "foil", "cells", "helix", "facets", "soap", "mercury", "snow", "tree", "silk", "lanterns", "rain", "lake", "aurora", "motes", "petals", "tide", "hall", "ribbons"],
+        Groove => &["weave", "flips", "bubbles", "rims", "hearts", "kaleido", "hypno", "mosaic", "mirrors", "papercut", "tank", "geode", "gyro", "foil", "cassette", "deco", "facets", "knot", "pyramids", "cubes", "mercury", "silk", "wipers", "lamps", "orbs", "smoke", "ribbons", "dial", "neon", "ring", "disco", "fireworks"],
+        Trippy => &["hypno", "kaleido", "vortex", "coral", "bubbles", "spiro", "jelly", "apollo", "moths", "globe", "bigtop", "geode", "truchet", "molecule", "sponge", "nebula", "foil", "cells", "helix", "quasi", "moire", "hyper", "gyroid", "soap", "aurora", "puff", "orbs", "tide", "shrooms", "leaves", "julia", "bulb", "mandala", "relic", "prism", "acid", "wormhole", "gasket", "tunnel"],
+        Pop => &["hearts", "papercut", "flips", "bubbles", "kaleido", "coaster", "popcity", "stacks", "weave", "skylamps", "slices", "bandhani", "foil", "facets", "knot", "deco", "quasi", "cubes", "gates", "blocks", "lanterns", "petals", "orbs", "aero", "chrome", "ribbons", "neon", "grid", "crystal", "disco", "rainbow", "shards", "fireworks", "burst"],
+        Desi => &["rangoli", "paisley", "jali", "diyas", "peacock", "lotus", "chakra", "bandhani", "lorry", "henna", "yantra", "kolam", "palace", "stepwell", "garlands", "sheesh", "vimana", "koi", "lanterns", "fireworks", "mandala"],
+        Anime => &["speed", "sakura", "aura", "sigil", "blades", "summer", "wave", "clash", "comet", "cockpit", "panels", "spirits", "shrine", "isles", "dragon", "nightrail", "skylamps", "petals", "neon", "crystal"],
+        Game => &["invaders", "falling", "maze", "platform", "barrage", "pixelfire", "highway", "pinball", "dungeon", "voxels", "trails", "asteroids", "coaster", "arcade", "slices", "rainbow", "planet", "snow", "cubes", "blocks"],
     }
+}
+/// What the songs of somebody are about, if that has looks of its own. Each of these goes with one kind only.
+pub fn theme(likes: &Likes) -> Option<Family> {
+    let much = |n: &str| find(n).map_or(0.0, |i| likes[i]);
+    [(much("diyas"), Family::India), (much("sakura"), Family::Anime), (much("platform"), Family::Game)].into_iter().filter(|x| x.0 >= 0.5).max_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
+}
+/// What a song is about as far as its own words tell. Nobody is asked for this.
+pub fn hint(title: &str, artist: &str, album: &str) -> Option<Family> {
+    let all = format!("{title}\n{artist}\n{album}");
+    let of = |from: u32, to: u32| all.chars().any(|c| (from..=to).contains(&(c as u32)));
+    // The scripts of India, from Devanagari to Malayalam, and the two that only Japanese has.
+    if of(0x0900, 0x0D7F) {
+        return Some(Family::India);
+    }
+    let plain = |t: &str| format!(" {} ", t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    let (low, who) = (plain(&all), plain(artist));
+    let says = |words: &[&str]| words.iter().any(|w| low.contains(&format!(" {w} ")));
+    let is_by = |names: &[&str]| names.iter().any(|w| who.contains(&format!(" {w} ")));
+    if says(&["chiptune", "8 bit", "8bit", "16 bit", "game soundtrack", "game ost", "video game", "videogame", "boss theme", "boss battle", "arcade mix", "nintendo", "minecraft", "undertale", "deltarune", "terraria", "hollow knight", "zelda", "pokemon", "sonic the hedgehog", "super mario", "doom eternal", "geometry dash", "cuphead", "stardew valley", "hotline miami", "cyberpunk 2077", "valorant", "league of legends", "genshin impact"]) {
+        return Some(Family::Game);
+    }
+    if says(&["anime", "anison", "vocaloid", "hatsune miku", "nightcore", "opening theme", "ending theme", "naruto", "one piece", "attack on titan", "jujutsu kaisen", "demon slayer", "chainsaw man", "evangelion", "tokyo ghoul", "studio ghibli", "ghibli", "touhou"]) || is_by(&["joe hisaishi", "yoasobi", "radwimps", "kenshi yonezu"]) || of(0x3041, 0x30FF) {
+        return Some(Family::Anime);
+    }
+    let sung = says(&["bollywood", "bhangra", "punjabi", "hindi", "desi", "tamil", "telugu", "malayalam", "kannada", "marathi", "bengali", "qawwali", "ghazal", "raag", "sitar", "tabla", "coke studio"]);
+    (sung || is_by(&["t series", "arijit singh", "a r rahman", "ar rahman", "pritam", "shreya ghoshal", "atif aslam", "diljit dosanjh", "ap dhillon", "sidhu moose wala", "karan aujla", "badshah", "honey singh", "yo yo honey singh", "divine", "seedhe maut", "kr na", "raftaar", "emiway bantai", "prateek kuhad", "anuv jain", "nucleya", "kishore kumar", "lata mangeshkar", "mohammed rafi", "nusrat fateh ali khan", "sonu nigam", "anirudh ravichander", "vishal shekhar", "shankar ehsaan loy", "amit trivedi", "mohit chauhan", "kk"])).then_some(Family::India)
 }
 fn kind(genre: &str) -> Option<Kind> {
     let g = format!(" {} ", genre.to_lowercase().replace(['-', '_', '/'], " "));
@@ -252,7 +288,7 @@ mod tests {
     }
     #[test]
     fn genres_are_what_they_sound_like() {
-        for (name, k) in [("hip hop", Rap), ("Trap", Rap), ("lo-fi hip hop", Calm), ("trip hop", Trippy), ("synth-pop", Retro), ("synthwave", Retro), ("french house", Electric), ("drum and bass", Electric), ("death metal", Heavy), ("hardcore punk", Heavy), ("trap metal", Heavy), ("hardcore hip hop", Rap), ("indie rock", Rock), ("post-punk", Rock), ("classic rock", Rock), ("contemporary r&b", Groove), ("reggae", Groove), ("reggaeton", Pop), ("k-pop", Pop), ("dub", Trippy), ("dance-pop", Electric), ("ambient", Calm)] {
+        for (name, k) in [("hip hop", Rap), ("Trap", Rap), ("lo-fi hip hop", Calm), ("trip hop", Trippy), ("synth-pop", Retro), ("synthwave", Retro), ("french house", Electric), ("drum and bass", Electric), ("death metal", Heavy), ("hardcore punk", Heavy), ("trap metal", Heavy), ("hardcore hip hop", Rap), ("indie rock", Rock), ("post-punk", Rock), ("classic rock", Rock), ("contemporary r&b", Groove), ("reggae", Groove), ("reggaeton", Pop), ("k-pop", Pop), ("Bollywood", Desi), ("indian classical", Desi), ("J-Pop", Anime), ("8-bit", Game), ("video game music", Game), ("dub", Trippy), ("dance-pop", Electric), ("ambient", Calm)] {
             assert_eq!(kind(name), Some(k), "{name}");
         }
         for name in ["french", "seen live", "2008 universal fire victim", "american", "producer", "demo", ""] {
@@ -273,6 +309,16 @@ mod tests {
                 assert!(free.iter().any(|i| looks(k).contains(&LOOKS[*i].0) && (LOOKS[*i].1[0] - e).abs() < 0.15), "{k:?} has nothing at {e}");
             }
         }
+    }
+    #[test]
+    fn some_songs_tell_what_they_are_about() {
+        for (title, by, album, is) in [("तुम ही हो", "", "", Some(Family::India)), ("Tum Hi Ho", "Arijit Singh", "Aashiqui 2", Some(Family::India)), ("Kal Ho Naa Ho", "Shankar-Ehsaan-Loy", "", Some(Family::India)), ("夜に駆ける", "YOASOBI", "", Some(Family::Anime)), ("Blue Bird (From \"Naruto\")", "", "", Some(Family::Anime)), ("Boss Theme", "", "Night Ferry (Game Soundtrack)", Some(Family::Game)),
+            // Words within words, and Chinese, say nothing.
+            ("Marion", "Hindia", "Desire", None), ("晴天", "", "", None), ("GOOP", "Lil Darkie", "", None), ("Divine", "Night Ferry", "Mario", None), ("", "", "", None)] {
+            assert_eq!(hint(title, by, album), is, "{title}, {by}, {album}");
+        }
+        assert_eq!(theme(&likes(&g(&[("bollywood", 9), ("pop", 4)]))), Some(Family::India));
+        assert_eq!((theme(&likes(&g(&[("house", 9), ("j-pop", 2)]))), theme(&NONE)), (None, None));
     }
     #[test]
     fn what_is_said_most_counts_most() {

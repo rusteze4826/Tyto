@@ -15,7 +15,7 @@
 use crate::dj::{Dj, HIS};
 use crate::ear::{BANDS, BARS};
 use crate::egg;
-use crate::light::{small, Coat, Kit, Light, Role, STRIP};
+use crate::light::{low, small, Coat, Kit, Light, Role, STRIP};
 use crate::look::{self, dress, Look};
 use crate::media::{self, Cmd, Song};
 use crate::corner::Corner;
@@ -685,6 +685,8 @@ struct Music {
     escape: bool,
     gfx: Rc<Gfx>,
     look: Look,
+    /// The accent before this one, and since when it is this one.
+    hue: (Color, Instant),
     scale: f32,
     size: (f32, f32),
     screens: Vec<Screen>,
@@ -1137,7 +1139,7 @@ impl Music {
         }
         if self.mode == Mode::Away {
             self.player.glass.hide()?;
-            if self.look.stamp != Look::stamp() {
+            if self.look.stamp != Look::stamp() && !self.recolor()? {
                 unsafe { PostQuitMessage(1) };
             }
         }
@@ -1180,11 +1182,38 @@ impl Music {
         let k = (self.since.elapsed().as_secs_f32() / 0.9).min(1.0);
         std::array::from_fn(|i| self.from[i].mix(self.to[i], k * k * (3.0 - 2.0 * k)))
     }
+    /// The accent of Windows, on its way from the one before.
+    fn accent(&self) -> Color {
+        let k = (self.hue.1.elapsed().as_secs_f32() / 0.9).min(1.0);
+        self.hue.0.mix(self.look.pal.accent, k * k * (3.0 - 2.0 * k))
+    }
+    /// Another wallpaper brought another accent: everything takes it on where it is, and the light goes on.
+    /// Returns false when more than colours is different; then it has to be made anew.
+    fn recolor(&mut self) -> Result<bool> {
+        let (new, old) = (Look::read(), &self.look);
+        if !(new.live && old.live) || new.pal.dark != old.pal.dark || new.font != old.font || new.size != old.size || new.motion != old.motion {
+            return Ok(false);
+        }
+        self.hue = (self.accent(), Instant::now());
+        self.look = new;
+        let (pal, s) = (self.look.pal, self.scale);
+        self.player.glass.style(&GlassStyle::new(&self.gfx, Backdrop::Live, s, if pal.dark { 1.0 } else { 0.55 })?, &pal)?;
+        self.player.glow.color(&self.gfx, pal.raised)?;
+        self.player.paint_sides(&self.wishes, &self.look, s, self.mode == Mode::Centre)?;
+        self.corner.color(pal.accent)?;
+        self.tint(true)?;
+        // Without a cover the picture is in the accent as well.
+        if let Some(song) = self.song.as_ref().filter(|s| s.cover.is_none()) {
+            self.player.paint(&self.gfx, song, true, &self.look, s, pal.accent)?;
+        }
+        self.wear()?;
+        Ok(true)
+    }
     /// A look with its colours.
     fn coat(&self, n: usize, full: f32, role: Role, pass: (f32, usize, f32)) -> Coat {
         let d = &self.dj;
-        Coat { look: n, full, role, pass, wild: self.round * full, tones: if n >= HIS {
-            egg::Dress { accent: self.look.pal.accent, full, cover: self.album, around: (tone(&look::rainbow(), self.turn), self.round) }.tones(n)
+        Coat { look: n, full, role, pass, wild: self.round * full, old: n == d.from && n != d.to, tones: if n >= HIS {
+            egg::Dress { accent: self.accent(), full, cover: self.album, around: (tone(&look::rainbow(), self.turn), self.round) }.tones(n)
         } else { self.tones().map(|c| dress(c, d.energy)) } }
     }
     /// The ribbon, and in it what the light will look like, just before it runs out of there.
@@ -1196,17 +1225,18 @@ impl Music {
             *v = swing(*v, *u);
         }
         if self.strip.told {
-            let k = 1.0 + 0.06 * d.pulse;
+            let k = 1.0 + 0.06 * d.bump;
             self.strip.cover.visual.SetScale(Vector3 { X: k, Y: k, Z: 1.0 })?;
         }
-        let (k, ribbon) = (d.shown(), Coat { look: STRIP, tones: self.tones().map(|c| dress(c, d.energy)), full: 0.0, role: Role::Stays, pass: (1.0, 0, 0.0), wild: 0.0 });
-        let hint = self.strip.hint;
+        let (k, ribbon) = (d.shown(), Coat { look: STRIP, tones: self.tones().map(|c| dress(c, d.energy)), full: 0.0, role: Role::Stays, pass: (1.0, 0, 0.0), wild: d.round(), old: false });
+        // What comes is the light along the edges, or without that the whole screen at once.
+        let (hint, full) = (self.strip.hint, !self.wishes.edges as u8 as f32);
         if hint < 0.01 {
             l.draw(&mut sheet, &[ribbon])
         } else if d.mix < 1.0 {
-            l.draw(&mut sheet, &[ribbon, self.coat(d.from, 0.0, Role::Comes, ((1.0 - k) * hint, 0, 0.0)), self.coat(d.to, 0.0, Role::Comes, (k * hint, 0, 0.0))])
+            l.draw(&mut sheet, &[ribbon, self.coat(d.from, full, Role::Comes, ((1.0 - k) * hint, 0, low(d.from, full))), self.coat(d.to, full, Role::Comes, (k * hint, 0, low(d.to, full)))])
         } else {
-            l.draw(&mut sheet, &[ribbon, self.coat(d.to, 0.0, Role::Comes, (hint, 0, 0.0))])
+            l.draw(&mut sheet, &[ribbon, self.coat(d.to, full, Role::Comes, (hint, 0, low(d.to, full)))])
         }
     }
     fn draw(&self, i: usize) -> Result<()> {
@@ -1263,12 +1293,13 @@ impl Music {
         self.dj.feel = self.wishes.feel;
         self.dj.step(&media::heard(), dt, self.full);
         let d = &self.dj;
-        self.turn += dt / self.wishes.round;
+        // Going round, so that it is as even after a day as in the first minute.
+        self.turn = (self.turn + dt / self.wishes.round).fract();
         if self.mode != Mode::Away {
             self.player.wave.put(&d.bands)?;
         }
         if self.mode == Mode::Centre && self.player.vinyl {
-            self.player.play_vinyl(dt, d.pulse, self.song.as_ref().is_some_and(|s| s.playing))?;
+            self.player.play_vinyl(dt, d.bump, self.song.as_ref().is_some_and(|s| s.playing))?;
         }
         self.ticks = self.ticks.wrapping_add(1);
         if matches!(self.mode, Mode::Open | Mode::Centre) {
@@ -1834,6 +1865,8 @@ impl Music {
             if was.as_ref().is_none_or(|w| w.title != now.title) {
                 media::anew();
                 self.dj.likes = genre::NONE;
+                self.dj.theme = now.theme;
+                self.dj.seen.save();
                 self.dj.anew(now.set);
                 self.strip.news = Some(Instant::now());
                 self.hide_cover(Duration::from_millis(160))?;
@@ -1870,6 +1903,7 @@ impl Music {
         if let Some((by, likes)) = LEARNED.lock().unwrap().take() {
             if self.wishes.genre && self.song.as_ref().and_then(|s| s.by.as_deref()) == Some(by.as_str()) {
                 self.dj.likes = likes;
+                self.dj.theme = self.dj.theme.or(genre::theme(&likes));
                 #[cfg(feature = "shots")]
                 beat::say(&format!("kind of {by}: {} looks", likes.iter().filter(|l| **l > 0.0).count()));
             }
@@ -2118,7 +2152,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
 unsafe extern "system" fn anew(h: HWND, _: u32, id: usize, _: u32) {
     let _ = KillTimer(Some(h), id);
     with(|w| {
-        if id == 99 || w.look.stamp != Look::stamp() && w.mode != Mode::Open {
+        if id == 99 || w.look.stamp != Look::stamp() && !w.recolor()? && w.mode != Mode::Open {
             PostQuitMessage(1);
             return Ok(());
         }
@@ -2278,11 +2312,13 @@ fn session(cmd: Sender<Cmd>) -> Result<bool> {
         WINDOW.store(input.0 as usize, Relaxed);
         let shows: Vec<HWND> = all.iter().map(|s| s.show).chain([strip.show]).collect();
         let own = look::relatives(look.pal.accent);
+        let mut dj = Dj::new(GetTickCount());
+        dj.seen = crate::cast::Seen::load();
         player.paint_sides(&wishes, &look, s, false)?;
         player.press_vinyl(wishes.vinyl, s)?;
         MUSIC.set(Some(Music {
-            input, hand, bad: (0, Instant::now()), escape: false, gfx, scale: s, size, screens: all, strip, whole: false, veil, player, mode: Mode::Away, song: None, paused: None, wishes, from: own, to: own, since: Instant::now(),
-            kit, dj: Dj::new(GetTickCount()), full: 0.0, turn: 0.0, round: 0.0, album: (own, 0.0), last: Instant::now(), even: Even::default(), ticks: 0, running: false, door: false, busy: false, pill: false, smooth: None, hold: Instant::now(), held: None, sought: None, sense: Sense::Ready, corner, filling: false, under: false, pointer: POINT::default(), entered: POINT::default(), touched: None, tracked: false, spot: None, down: None, cmd, look,
+            input, hand, bad: (0, Instant::now()), escape: false, gfx, scale: s, size, screens: all, strip, whole: false, veil, player, mode: Mode::Away, song: None, paused: None, wishes, from: own, to: own, since: Instant::now(), hue: (look.pal.accent, Instant::now()),
+            kit, dj, full: 0.0, turn: 0.0, round: 0.0, album: (own, 0.0), last: Instant::now(), even: Even::default(), ticks: 0, running: false, door: false, busy: false, pill: false, smooth: None, hold: Instant::now(), held: None, sought: None, sense: Sense::Ready, corner, filling: false, under: false, pointer: POINT::default(), entered: POINT::default(), touched: None, tracked: false, spot: None, down: None, cmd, look,
         }));
         with(|m| m.see(false));
         let _ = PostMessageW(Some(input), SONG, WPARAM(0), LPARAM(0));

@@ -352,6 +352,7 @@ impl Panel {
                 self.left = self.scroll;
             }
             self.model.turn(page);
+            mark_page(self.hwnd, page);
             self.read_page();
             self.paint(true)?;
             if scroll > 0.0 {
@@ -723,6 +724,36 @@ fn middle(at: Option<i32>, (left, right): (i32, i32), half: i32) -> i32 {
     let mid = (left + right) / 2;
     if right - left <= 2 * half { mid } else { at.unwrap_or(mid).clamp(left + half, right - half) }
 }
+/// Which page is open, for another program to read: `renew` of a later version.
+const OPEN: PCWSTR = w!("TytoPage");
+const AGAIN: &str = "--open-again";
+fn mark_page(h: HWND, page: Page) {
+    if let Some(i) = Page::EVERY.iter().position(|p| *p == page) {
+        unsafe {
+            let _ = SetPropW(h, OPEN, Some(HANDLE((i + 1) as _)));
+        }
+    }
+}
+/// After an update. A window that was open meanwhile still is the old program and shows its number, so the new one opens where
+/// that is, on the same page, and takes its place.
+pub fn renew() {
+    let Some(h) = host::find(app::PANEL).filter(|h| unsafe { IsWindowVisible(*h).as_bool() }) else { return };
+    let h = h.0 as usize;
+    std::thread::spawn(move || {
+        // It may be the one that fetched the update, and writes down that it did.
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        let h = HWND(h as _);
+        let (mut r, page) = (RECT::default(), unsafe { GetPropW(h, OPEN) }.0 as usize);
+        if unsafe { GetWindowRect(h, &mut r) }.is_err() {
+            return;
+        }
+        host::post(app::PANEL, WM_CLOSE, 0);
+        if host::gone(app::PANEL, 80) {
+            let name = Page::EVERY.get(page.wrapping_sub(1)).map_or("", |p| p.name());
+            sys::again(&[AGAIN, &format!("{},{}", r.left, r.top), "--page", name], windows::Win32::System::Threading::NORMAL_PRIORITY_CLASS);
+        }
+    });
+}
 /// `at`: where on the screen it was asked for, by a click on the icon. From anywhere else, such as the start menu, it comes in the
 /// middle of the screen the pointer is on.
 pub fn run(at: Option<(i32, i32, i32)>, page: Page) -> Result<()> {
@@ -769,6 +800,12 @@ pub fn run(at: Option<(i32, i32, i32)>, page: Page) -> Result<()> {
             SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(i.0 as isize)));
         }
         SetWindowPos(hwnd, None, middle - w / 2, bottom + reach - h, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
+        let again = std::env::args().skip_while(|a| a != AGAIN).nth(1);
+        if let Some((x, y)) = again.as_deref().and_then(|t| t.split_once(',')).and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
+            let _ = SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            into_view(hwnd);
+        }
+        mark_page(hwnd, page);
         let yes = BOOL(1);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &yes as *const _ as _, 4);
 

@@ -488,6 +488,7 @@ pub fn run() -> Result<()> {
         w.check(true);
         if let Some((title, text)) = update::started().as_deref().and_then(|n| n.split_once('\n')) {
             w.say(text, title);
+            crate::panel::renew();
         }
         WATCH.set(Some(w));
         icon(hwnd, NIM_ADD, None);
