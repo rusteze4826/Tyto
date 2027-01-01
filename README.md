@@ -16,16 +16,20 @@ Keeps your graphics card's memory for games, on any gaming laptop with Windows. 
 - **A look at your laptop.** Chips, memory modules and refresh rate, with a hint when speed lies idle, such as a single memory
   module or a screen that does not run at its best rate.
 - **File wheel.** Hold the pointer at the left edge for your favourites, what you used last, all files by kind and your apps, each with its name beside it. Right-click pins a favourite, the mouse wheel or a drag turns it, and the middle button lets your desktop icons fly out.
-- **Music light.** Listens to the song and picks one of over 250 scenes that suits it: Indian patterns, video games, anime,
-  geometry, fractals, and nearly 80 rooms to fly through. It follows whatever hits hardest, be it the bass, the snare or the
-  voice, and changes land on the beat. It rests while the sound comes from another device.
+- **Music light.** Listens to the song and picks one of 370 scenes that suits it. Outdoors the light
+  moves from mist over day and dusk to night while you watch. Choose Normal, Games, Anime or all of them mixed. It follows whatever hits hardest, be it
+  the bass, the snare or the voice, holds its breath before a drop, and changes land on the beat. It rests while the sound comes
+  from another device.
+- **Lyrics, two ways.** If you want them, the words of a song are written into the scene like a music video, or the player grows
+  into a panel at the top right that shows them line by line. They follow the voice, not only the clock.
+- **Up to 4K.** Scenes can be painted finer, as far as your graphics chip manages without a stutter.
 - **Yours to set.** How long to hold, how long things stay, how fast scenes move and how hard the beat hits.
 - **Smooth, if you want it.** One button gets the [Smooth](https://github.com/fursonek/smooth) taskbar from its own page and
   checks the file before it runs.
 
 If something ever hangs, press **Ctrl+Alt+Shift+T**. Tyto lets go of the pointer, brings your desktop icons back and starts anew.
 
-![Six of the scenes](pictures/visuals.jpg)
+![Nine of the scenes](pictures/visuals.jpg)
 
 ## What it runs on
 
@@ -58,6 +62,11 @@ One switch, **Go by the artist's genre too**, is off until you turn it on. Then 
 [MusicBrainz](https://musicbrainz.org), a free music database, to ask for the genre. Like any website, it sees your internet
 address. The question also names this program, its version and this page. The answers stay in the `data` folder and are deleted
 when you switch it off.
+
+**Lyrics** is off until you turn it on as well. Words are first looked for beside the music on your PC. If there are none, the
+title, the artist and the length of the song are sent to [LRCLIB](https://lrclib.net), a free collection of lyrics. It sees your
+internet address too, and the name and version of this program. What it finds stays in the `data` folder and is deleted when you
+switch it off.
 
 ## Build it yourself
 

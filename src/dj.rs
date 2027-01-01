@@ -11,6 +11,7 @@
 use crate::cast::{part, Family, Seen};
 use crate::ear::{Heard, BANDS, BARS};
 use crate::focus::RANGES;
+use crate::mixes;
 use smooth_shapes::color::Color;
 
 /// What the looks of `light.hlsl` are for: how much energy, how bright, how much it flows, each 0 to 1. From `HIS` on they are
@@ -47,7 +48,11 @@ const HIS_LAST: usize = 251;
 const RACE_LAST: usize = 252;
 /// Whether it is only for the whole screen.
 pub fn room(i: usize) -> bool {
-    (DEEP..MORE).contains(&i) || i >= ROOMS_TOO
+    (DEEP..MORE).contains(&i) || (ROOMS_TOO..DRAWN.len()).contains(&i)
+}
+/// Whether one looks into the depth there on the whole screen, whatever it is on the desktop.
+pub fn deep(i: usize) -> bool {
+    room(i) || crate::mixes::round(i)
 }
 /// What there is to choose from: 0 for everybody, 1 with those for the artist, 2 with those for the album. `whole`: on the
 /// whole screen.
@@ -56,20 +61,20 @@ pub const SETS: usize = 3;
 pub fn of(set: usize, whole: bool) -> impl Iterator<Item = usize> + Clone {
     (0..LOOKS.len()).filter(move |i| match *i {
         i if room(i) && !whole => false,
-        HIS..RACE | HIS_ONLY..RACE_ONLY | HIS_DEEP..RACE_DEEP | HIS_LAST => set == 1,
-        RACE..SHARED | RACE_ONLY..RACE_TOO | RACE_DEEP..MOST | RACE_LAST => set == 2,
+        HIS..RACE | HIS_ONLY..RACE_ONLY | HIS_LAST => set == 1,
+        RACE..SHARED | RACE_ONLY..RACE_TOO | RACE_LAST => set == 2,
         _ => true,
     })
 }
 /// Whether it was made for such songs, or in their manner.
-fn akin(set: usize, i: usize) -> bool {
+pub fn akin(set: usize, i: usize) -> bool {
     match i {
         HIS..RACE | ALBUM..HAZY | HIS_TOO..RACE_ONLY | HIS_ROOMS..RACE_ROOMS_TOO | HIS_DEEP..RACE_DEEP | HIS_LAST => set == 1,
         RACE..ALBUM | RAINBOW | RACE_ONLY..ROOMS_TOO | RACE_ROOMS..EVEN_MORE | RACE_ROOMS_TOO..HIS_DEEP | RACE_DEEP..MOST | RACE_LAST => set == 2,
-        _ => false,
+        _ => set > 0 && mixes::theme_of(i).is_some_and(|t| mixes::whose(t) == set),
     }
 }
-pub const LOOKS: [(&str, [f32; 3]); 253] = [
+const DRAWN: [(&str, [f32; 3]); 253] = [
     ("silk", [0.15, 0.50, 0.90]),
     ("aurora", [0.22, 0.40, 0.80]),
     ("motes", [0.26, 0.70, 0.60]),
@@ -324,6 +329,15 @@ pub const LOOKS: [(&str, [f32; 3]); 253] = [
     ("mall", [0.46, 0.50, 0.50]),
     ("launch", [0.90, 0.60, 0.35]),
 ];
+/// Those that are drawn one by one, and then those that `mixes.rs` puts together.
+pub const LOOKS: [(&str, [f32; 3]); DRAWN.len() + crate::mixes::COUNT] = {
+    let (mut all, mut i) = ([("", [0.0; 3]); DRAWN.len() + crate::mixes::COUNT], 0);
+    while i < all.len() {
+        all[i] = if i < DRAWN.len() { DRAWN[i] } else { crate::mixes::listed(i - DRAWN.len()) };
+        i += 1;
+    }
+    all
+};
 /// Where real music lies on these scales, from the calmest fiftieth of a library of 250 songs to the wildest: energy, brightness
 /// and flow. It is spread over all of them, or half of the looks would never be seen.
 const REAL: [(f32, f32); 3] = [(0.05, 0.90), (0.32, 0.62), (0.46, 0.84)];
@@ -341,9 +355,9 @@ const ENOUGH: f32 = 90.0;
 const BRIGHTER: f32 = 0.21;
 /// What was made for such songs comes more often, and nearly always when one begins: so that it is there for about this part of
 /// the time, the more eagerly the longer it was not.
-const AKIN: f32 = 0.065;
+const AKIN: f32 = 0.085;
 const AT_FIRST: f32 = 0.25;
-const OWN: f32 = 0.86;
+const OWN: f32 = 0.92;
 /// Songs from India, of games and of anime have looks that go with them. Those of the others fit less then.
 const THEME: f32 = 0.12;
 const OTHER: f32 = 0.04;
@@ -355,6 +369,22 @@ const FAST: f32 = 0.12;
 const OUTGROWN: f32 = 0.18;
 /// No look is further from the music than this.
 const FAR: f32 = 0.3;
+/// So many themes of `mixes.rs` are invited to a song, so that what is seen during one belongs together. They are asked when it has
+/// been heard for a moment, and others after so many seconds or when the music has moved on by so much.
+const GUESTS: usize = 12;
+/// Which scenes there are to see; 3 is all of them.
+const NORMAL: usize = 0;
+const GAMES: usize = 1;
+const ANIME: usize = 2;
+const GREET: f32 = 2.2;
+const VISIT: f32 = 170.0;
+const ELSEWHERE: f32 = 0.24;
+/// How much of the time belongs to them.
+const MIXED: f32 = 0.58;
+/// And where there is hardly anything else.
+const MIXED_MOST: f32 = 0.66;
+/// And for the two that have drawings of their own.
+const MIXED_TOO: f32 = 0.18;
 /// The least time one stays, in seconds; from when on it may go although nothing in the song asks for it; and how long it
 /// may be wrong.
 const STAY: f32 = 12.0;
@@ -363,6 +393,9 @@ const LONG: f32 = 36.0;
 const LONG_HIS: f32 = 27.0;
 /// Before a drop a song holds back by so much; until it lets go what is there stays, but not for ever.
 const BREATH: f32 = -0.3;
+/// The same where the ear hears it coming: from so much on nothing new is begun, but only for so long, in seconds.
+const DUE: f32 = 0.42;
+const WAITS: f32 = 7.0;
 const WRONG: f32 = 2.5;
 /// So long a new song is listened to before it gets its own.
 const LISTEN: f32 = 3.5;
@@ -394,7 +427,7 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 /// What the graphics chip gets to know, as `light.hlsl` has it.
-pub type Sheet = [[f32; 4]; 23];
+pub type Sheet = [[f32; 4]; 27];
 /// After the bass has dropped nothing calmer than what came then is shown for so long, in seconds, unless the music itself
 /// falls back by so much.
 const HOLD: f32 = 18.0;
@@ -468,33 +501,33 @@ pub fn punch(look: usize) -> f32 {
 /// The ways from one look to the next that `light.hlsl` knows: fading, melting, from the middle, slanting across, swirling, rushing
 /// through, like mist, along a ripple, light first, drifting, along the arms of a spiral, and in waves. None has an edge.
 /// Then those that go with what comes: a flower that opens, blocks, lines of speed, honeycombs, ink that bleeds, a scribble, a
-/// boost, clouds of exhaust, and petals in the wind.
+/// boost, clouds of exhaust, petals in the wind, slanted panels, the blades of a lens, and a broad brush.
 #[cfg(any(test, feature = "shots"))]
-pub const WAYS: usize = 21;
+pub const WAYS: usize = 24;
 /// Which of these belong to a family.
 fn ways(f: Family) -> &'static [usize] {
     match f {
         Family::India => &[12, 20],
-        Family::Game => &[13, 15],
-        Family::Anime => &[14, 20, 16],
+        Family::Game => &[13, 15, 21, 22],
+        Family::Anime => &[21, 23, 20, 14, 16],
         Family::Shape | Family::Glass => &[15, 13],
         Family::Fractal => &[12, 15],
-        Family::Ink => &[16, 17],
-        Family::Haunt => &[16, 19, 17],
+        Family::Ink => &[16, 17, 23],
+        Family::Haunt => &[16, 19, 17, 22],
         Family::Drive => &[18, 14],
         Family::Engine => &[18, 19],
         Family::Lab | Family::Haze => &[19, 16],
         Family::Nature => &[20, 16],
         Family::Water => &[16],
         Family::Tunnel | Family::Force | Family::Space => &[14, 18],
-        Family::Sound => &[13, 17],
+        Family::Sound => &[13, 17, 21],
         Family::Light => &[12],
     }
 }
 /// These rush and are for lively music, those are soft enough for quiet music, and these may come with a drop.
-const RUSHING: [usize; 3] = [14, 17, 18];
-const HUSHED: [usize; 4] = [12, 16, 19, 20];
-const DROPPING: [usize; 4] = [12, 13, 14, 18];
+const RUSHING: [usize; 4] = [14, 17, 18, 21];
+const HUSHED: [usize; 5] = [12, 16, 19, 20, 23];
+const DROPPING: [usize; 6] = [12, 13, 14, 18, 21, 22];
 const GENTLE: [usize; 6] = [0, 1, 6, 8, 3, 11];
 const LIVELY: [usize; 8] = [1, 2, 3, 4, 8, 9, 10, 11];
 const WILD: [usize; 6] = [1, 4, 5, 7, 9, 10];
@@ -550,7 +583,13 @@ pub struct Dj {
     kick: f32,
     /// How long ago the last beat was shown, and how many of them were not in a roll.
     gap: f32,
+    /// How much energy there was over the last quarter of a minute.
+    usual: f32,
     picks: u32,
+    /// The same, gliding from one number to the next; the first runs ahead of the second.
+    strides: [f64; 2],
+    #[cfg(feature = "shots")]
+    stuck: bool,
     /// How hard the next beat will likely be, and how long ago one was shown that has not been heard yet.
     hope: f32,
     ahead: Option<f32>,
@@ -561,9 +600,13 @@ pub struct Dj {
     rate: f32,
     /// The fiercest the song has been, slowly forgotten.
     best: f32,
+    /// How much a great moment is due.
+    tense: f32,
     /// What came with a drop dies away slowly; until `hold` nothing with less energy than `floor` may come, unless the music
     /// falls back from what it was `then`.
     surge: f32,
+    /// How much of a storm there is in the places: it comes up when a fierce song gets loud, and takes its time to go.
+    storm: f32,
     floor: f32,
     hold: f32,
     then: f32,
@@ -582,6 +625,9 @@ pub struct Dj {
     whole: bool,
     /// The graphics chip is too small for rooms.
     pub weak: bool,
+    /// Whether games and anime are not wanted among the scenes.
+    /// Which scenes there are to see.
+    pub world: usize,
     /// Which looks cannot be drawn at once yet. None of them is chosen: better another one in time than the best too late.
     pub late: [bool; LOOKS.len()],
     /// What goes, what comes, how far that is and how fast.
@@ -607,17 +653,88 @@ pub struct Dj {
     /// How much of the time lately belonged to what was made for such songs, and how much to rooms.
     own: f32,
     deep: f32,
+    /// How much of it to what is mixed, which themes are invited, until when, and how fierce the song was then.
+    mixed: f32,
+    guests: [u8; GUESTS],
+    leave: f32,
+    met: f32,
     seed: u32,
 }
 impl Dj {
     pub fn new(seed: u32) -> Dj {
         let mut d = Dj {
-            energy: 0.35, warm: 0.5, flow: 0.6, lift: 0.0, tired: 0.0, turn: 1.0, aim: 1.0, bands: [0.0; BANDS], bars: [0.0; BARS], fast: 0.0, run: 0.0, clock: 0.0, time: 0.0, begins: [(0.0, 0.0); 2], feel: crate::music::Feel::USUAL, phase: 0.0, sure: 0.0, pulse: 0.0, drop: 0.0, bump: 0.0, soft: 0.0, rise: RISE, sung: 0.0, lets: [1.0; BANDS], kick: 0.0, gap: 1.0, picks: 0, hope: 0.0, ahead: None, four: [0.0; 4], shown: 0, loud: 0.3, rate: 0.6, best: 0.0, surge: 0.0, floor: 0.0, hold: 0.0, then: 0.0,
-            rings: [[0.0, 0.0, 9.0, 0.0]; 4], ring: 0, beats: 0, parts: 0, drops: 0, set: 0, likes: crate::genre::NONE, whole: false, weak: false, late: [false; LOOKS.len()], from: 0, to: 0, mix: 1.0, way: Way::Fade(1.0), kind: 0, odd: 0.0, since: 0.0, came: 0.0, until: 0.0, wrong: 0.0, due: None, seen: Seen::NOTHING, theme: None, own: 0.6, deep: 0.5, seed: seed | 1,
+            energy: 0.35, usual: 0.35, warm: 0.5, flow: 0.6, lift: 0.0, tired: 0.0, turn: 1.0, aim: 1.0, bands: [0.0; BANDS], bars: [0.0; BARS], fast: 0.0, run: 0.0, clock: 0.0, time: 0.0, begins: [(0.0, 0.0); 2], feel: crate::music::Feel::USUAL, phase: 0.0, sure: 0.0, pulse: 0.0, drop: 0.0, bump: 0.0, soft: 0.0, rise: RISE, sung: 0.0, lets: [1.0; BANDS], kick: 0.0, gap: 1.0, picks: 0, strides: [0.0; 2], #[cfg(feature = "shots")] stuck: false, hope: 0.0, ahead: None, four: [0.0; 4], shown: 0, loud: 0.3, rate: 0.6, best: 0.0, tense: 0.0, surge: 0.0, storm: 0.0, floor: 0.0, hold: 0.0, then: 0.0,
+            mixed: 0.3, guests: [0; GUESTS], leave: 0.0, met: 0.0, rings: [[0.0, 0.0, 9.0, 0.0]; 4], ring: 0, beats: 0, parts: 0, drops: 0, set: 0, likes: crate::genre::NONE, whole: false, weak: false, world: NORMAL, late: [false; LOOKS.len()], from: 0, to: 0, mix: 1.0, way: Way::Fade(1.0), kind: 0, odd: 0.0, since: 0.0, came: 0.0, until: 0.0, wrong: 0.0, due: None, seen: Seen::NOTHING, theme: None, own: 0.6, deep: 0.5, seed: seed | 1,
         };
+        d.invite();
         d.to = d.pick(false);
         d.from = d.to;
         d
+    }
+    /// Asks the themes that suit the song: some about games, some about anime and some of the others, more of what the song is about,
+    /// and those that were not there for long.
+    fn invite(&mut self) {
+        let is = self.place();
+        let mut all: Vec<(f32, usize)> = (0..mixes::THEMED).map(|t| {
+            let ago = mixes::looks(t).map(|l| self.seen.ago(l)).fold(f32::MAX, f32::min);
+            let liked = mixes::looks(t).map(|l| self.likes[l]).fold(0.0, f32::max);
+            let m = mixes::mood(t);
+            // Each has some for its quieter and some for its louder moments.
+            let off = 7.0 * ((m[0] - is[0]).abs() - 0.13).max(0.0).powi(2) + 0.7 * (m[1] - is[1]).powi(2) + 0.7 * (m[2] - is[2]).powi(2);
+            (off + 0.6 * 90.0 / (90.0 + ago) + 0.08 * self.chance() - 0.12 * liked, t)
+        }).collect();
+        all.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let own = |t: usize| self.set > 0 && mixes::whose(t) == self.set;
+        all.retain(|x| self.wanted(mixes::about(x.1)));
+        // How many of each, at the most.
+        let (games, anime) = match (self.world, self.theme) {
+            (GAMES | ANIME, _) => (GUESTS, GUESTS),
+            (_, Some(Family::Game)) => (4, 0),
+            (_, Some(Family::Anime)) => (0, 4),
+            (_, Some(Family::India)) => (0, 0),
+            _ if self.set > 0 => (1, 1),
+            _ => (2, 1 + (self.seed >> 9 & 1) as usize),
+        };
+        let mut guests = [u8::MAX; GUESTS];
+        let (mut n, mut g, mut a, mut b) = (0, 0, 0, 0);
+        for t in all.iter().map(|x| x.1).filter(|t| own(*t)).chain(all.iter().map(|x| x.1).filter(|t| !own(*t))) {
+            let room = match mixes::about(t) {
+                Family::Game => { g += 1; g <= games }
+                Family::Anime => { a += 1; a <= anime }
+                _ if self.set > 0 && !own(t) => { b += 1; b <= 1 }
+                _ => true,
+            };
+            if room && n < GUESTS {
+                guests[n] = t as u8;
+                n += 1;
+            }
+        }
+        (self.guests, self.leave, self.met) = (guests, self.clock + VISIT, is[0]);
+    }
+    fn wanted(&self, f: Family) -> bool {
+        match self.world {
+            NORMAL => !matches!(f, Family::Game | Family::Anime),
+            GAMES => f == Family::Game,
+            ANIME => f == Family::Anime,
+            _ => true,
+        }
+    }
+    /// Whether it may come during this song.
+    fn asked(&self, i: usize) -> bool {
+        match mixes::theme_of(i) {
+            // Where there is only one kind nobody has to wait for an invitation, or too few would be left that suit the song.
+            Some(t) if !matches!(self.world, GAMES | ANIME) => self.guests.contains(&(t as u8)),
+            _ => self.wanted(part(i).family),
+        }
+    }
+    /// What is wanted has changed: others are invited, and what is there goes if it is not wanted any more.
+    pub fn stay_with(&mut self, kind: usize) {
+        if std::mem::replace(&mut self.world, kind) != kind {
+            self.invite();
+            if !self.wanted(part(self.to).family) {
+                self.due = self.due.or(Some(self.clock));
+            }
+        }
     }
     fn chance(&mut self) -> f32 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -638,13 +755,18 @@ impl Dj {
     fn stale(&self) -> bool {
         let is = self.place();
         let now = Dj::fits(self.to, is);
-        now > OUTGROWN && of(self.set, self.whole).any(|i| Dj::fits(i, is) + OUTGROWN < now)
+        let far = OUTGROWN * self.few();
+        now > far && of(self.set, self.whole).filter(|i| self.asked(*i)).any(|i| Dj::fits(i, is) + far < now)
+    }
+    /// How much further it may look where there are fewer to choose from.
+    fn few(&self) -> f32 {
+        if matches!(self.world, GAMES | ANIME) { 4.0 } else { 1.0 }
     }
     /// All that could be chosen soon: what suits it now, then what a drop would bring, then the rooms of the whole screen.
     pub fn likely(&self) -> impl Iterator<Item = usize> + use<> {
         let is = self.place()[0];
-        let weak = self.weak;
-        let near = move |up: f32| move |i: &usize| !(weak && room(*i)) && (-FAR - 0.05..=FAR + up).contains(&(LOOKS[*i].1[0] - is));
+        let (weak, guests) = (self.weak, self.guests);
+        let near = move |up: f32| move |i: &usize| !(weak && deep(*i)) && (-FAR - 0.05..=FAR + up).contains(&(LOOKS[*i].1[0] - is)) && mixes::theme_of(*i).is_none_or(|t| guests.contains(&(t as u8)));
         std::iter::once(self.to).chain(of(self.set, self.whole).filter(near(0.05))).chain(of(self.set, self.whole).filter(near(0.34))).chain(of(self.set, true).filter(near(0.05)))
     }
     /// Whether one has the strength that a drop asks for, as long as it lasts.
@@ -658,10 +780,15 @@ impl Dj {
         let now = part(self.to);
         let begun = self.clock > 0.0;
         let hunger = (1.0 + 2.2 * (OWN - self.own)).clamp(0.6, 2.2);
+        // A few livelier bars do not make a calm song a fierce one. Only when it really grows loud is it taken at its word.
+        let usual = (self.usual - REAL[0].0) / (REAL[0].1 - REAL[0].0);
+        let calm = if usual < 0.5 && is[0] < 0.62 { usual + 0.20 } else { f32::MAX };
         let mut all = [(f32::MAX, 0); LOOKS.len()];
         let (mut n, mut stays, mut best) = (0, f32::MAX, f32::MAX);
-        for i in of(self.set, self.whole).filter(|i| !self.weak || !room(*i)) {
-            let off = (LOOKS[i].1[0] - is[0]).abs();
+        for i in of(self.set, self.whole).filter(|i| self.asked(*i) && !(self.weak && if self.whole { deep(*i) } else { room(*i) })) {
+            // Something fiercer than a calm song is further from it than the numbers say.
+            let up = LOOKS[i].1[0] - is[0];
+            let off = if up > 0.0 { up * lerp(1.5, 1.0, ((is[0] - 0.45) / 0.15).clamp(0.0, 1.0)) } else { -up };
             // How well it suits the music comes first, by far.
             let fits = Dj::fits(i, is);
             if i == self.to && self.clock > 0.0 {
@@ -669,7 +796,7 @@ impl Dj {
                 stays = if off > FAR || room(i) && !self.whole { f32::MAX } else { fits };
                 continue;
             }
-            if off > FAR || !self.strong(i) || self.late[i] {
+            if off > FAR || !self.strong(i) || self.late[i] || !drops && LOOKS[i].1[0] > calm {
                 continue;
             }
             let kin = if i == RAINBOW { FAST * self.fast } else { 0.0 } + if !akin(self.set, i) { 0.0 } else if self.clock < self.until { AT_FIRST } else { AKIN * hunger };
@@ -698,11 +825,13 @@ impl Dj {
         }
         // Those that suit it about equally, and more of them if they are few; on the whole screen some of each kind.
         // Rather the same for longer than one that suits it clearly less.
-        let slack = if drops { 2.0 * NEAR } else { 0.0 } + NEAR * (1.0 + ((self.clock - self.came) / ENOUGH).clamp(0.0, 1.0));
+        // Where there are fewer to choose from, one that suits it a little less is better than the same again.
+        let few = self.few();
+        let slack = few * (if drops { 2.0 * NEAR } else { 0.0 } + NEAR * (1.0 + ((self.clock - self.came) / ENOUGH).clamp(0.0, 1.0)));
         let (mut wide, mut near) = (EQUAL, 0);
-        while wide <= if drops { WIDER } else { MOSTLY } {
+        while wide <= few * if drops { WIDER } else { MOSTLY } {
             near = all.iter().take_while(|x| x.0 <= (first + wide).min(stays + slack)).count();
-            let rooms = all[..near].iter().filter(|x| room(x.1)).count();
+            let rooms = all[..near].iter().filter(|x| deep(x.1)).count();
             if near >= CHOICE && (!self.whole || self.weak || rooms.min(near - rooms) * 2 > CHOICE) {
                 break;
             }
@@ -712,8 +841,8 @@ impl Dj {
         let mut best = (f32::MIN, self.to);
         for (fits, i) in all[..near].iter().copied() {
             let (p, ago, own) = (part(i), self.seen.ago(i), akin(self.set, i));
-            // What was not there for long, above all.
-            let mut s = 2.0 * ago / (ago + near as f32) - 0.3 * ((fits - first) / wide).max(0.0) + 0.15 * self.chance();
+            // What was not there for long, above all; and whatever it is that keeps one back, its turn comes some day.
+            let mut s = 2.0 * ago / (ago + near as f32) + 0.18 * (ago / 60.0).ln().max(0.0) - 0.3 * ((fits - first) / wide).max(0.0) + 0.15 * self.chance();
             // His and that album's are all of a few kinds.
             if self.theme == Some(p.family) {
                 s += 0.5;
@@ -729,8 +858,10 @@ impl Dj {
             // After something great something else, the greatest for the great moments.
             s += 0.2 * (p.wow - now.wow).abs() + if drops { 0.8 * p.wow } else if quiet { -0.3 * ((p.wow - 0.75) / 0.25).max(0.0) } else { 0.0 };
             if self.whole && !self.weak {
-                s += 3.0 * (0.53 - self.deep) * if room(i) { 1.0 } else { -1.0 } + if now.other == Some(i) { 0.5 } else { 0.0 };
+                s += 3.0 / self.few() * (0.53 - self.deep) * if deep(i) { 1.0 } else { -1.0 } + if now.other == Some(i) { 0.5 } else { 0.0 };
             }
+            // For those with drawings of their own only what is in their manner counts as invited.
+            s += 2.2 * (if matches!(self.world, GAMES | ANIME) { MIXED_MOST } else if self.set > 0 { MIXED_TOO } else { MIXED } - self.mixed) * if mixes::theme_of(i).is_some() { 1.0 } else { -1.0 } - if self.set > 0 && !own && mixes::theme_of(i).is_some() { 0.7 } else { 0.0 };
             if s > best.0 {
                 best = (s, i);
             }
@@ -754,7 +885,7 @@ impl Dj {
                 Way::Fade(_) => &GENTLE,
                 Way::Off(t) if t < SUDDEN + 0.01 => &AT_ONCE,
                 _ if e < 0.32 => &GENTLE,
-                _ if self.whole && (room(self.to) || room(next)) => &ROOMS,
+                _ if self.whole && (deep(self.to) || deep(next)) => &ROOMS,
                 _ if e < 0.6 => &LIVELY,
                 _ => &WILD,
             }
@@ -789,6 +920,10 @@ impl Dj {
         (most > 0.3 && most > 1.12 * rest).then(|| (at as u32 + 4 - self.shown % 4) % 4)
     }
     fn change(&mut self, way: Way, drops: bool) {
+        #[cfg(feature = "shots")]
+        if self.stuck {
+            return;
+        }
         let next = self.pick(drops);
         (self.due, self.wrong) = (None, 0.0);
         if next == self.to {
@@ -800,8 +935,9 @@ impl Dj {
             self.seen.note(next);
             self.own += 0.3 * (akin(self.set, next) as u8 as f32 - self.own);
             if self.whole {
-                self.deep += 0.3 * (room(next) as u8 as f32 - self.deep);
+                self.deep += 0.3 * (deep(next) as u8 as f32 - self.deep);
             }
+            self.mixed += 0.2 * (mixes::theme_of(next).is_some() as u8 as f32 - self.mixed);
             self.came = self.clock;
             self.odd = self.chance();
             // Not always at the same place.
@@ -809,6 +945,11 @@ impl Dj {
             self.begins = [self.begins[1], (self.run - at, self.time - at)];
             (self.from, self.to, self.mix, self.way, self.since) = (self.to, next, 0.0, way, 0.0);
         }
+    }
+    /// For looking at one alone: it stays.
+    #[cfg(feature = "shots")]
+    pub fn stay(&mut self, look: usize) {
+        (self.from, self.to, self.mix, self.stuck, self.begins) = (look, look, 1.0, true, [(self.run - 20.0, self.time - 20.0); 2]);
     }
     /// How much of what comes is seen by now. Onto a beat it gathers speed, off a hit it loses it.
     pub fn shown(&self) -> f32 {
@@ -823,7 +964,7 @@ impl Dj {
     pub fn anew(&mut self, set: usize) {
         self.due = Some(self.clock + LISTEN);
         // What the last song was like counts no more.
-        (self.best, self.hold) = (0.0, 0.0);
+        (self.best, self.hold, self.leave) = (0.0, 0.0, self.clock + GREET);
         if std::mem::replace(&mut self.set, set) != set {
             self.until = self.clock + LISTEN + 3.0;
             self.change(Way::Fade(1.2), false);
@@ -843,10 +984,15 @@ impl Dj {
         // For the same reason.
         if self.clock > 4096.0 {
             let by = std::mem::take(&mut self.clock);
-            [&mut self.until, &mut self.hold, &mut self.came].into_iter().chain(&mut self.due).for_each(|t| *t -= by);
+            [&mut self.until, &mut self.hold, &mut self.came, &mut self.leave].into_iter().chain(&mut self.due).for_each(|t| *t -= by);
+        }
+        // Not while something is just changing, nor while a drop is held.
+        if self.mix >= 1.0 && (self.clock > self.leave || self.clock > self.hold && self.clock > self.leave - VISIT + 20.0 && (self.place()[0] - self.met).abs() > ELSEWHERE) {
+            self.invite();
         }
         self.since += dt;
         to(&mut self.energy, h.energy, 0.8);
+        to(&mut self.usual, h.energy, 15.0);
         to(&mut self.warm, h.warm, 1.5);
         to(&mut self.flow, h.flow, 1.5);
         to(&mut self.lift, h.lift, 0.5);
@@ -879,6 +1025,11 @@ impl Dj {
         self.gap += dt;
         self.drop *= (-dt / 0.55).exp();
         self.surge *= (-dt / 7.0).exp();
+        let dark = ((self.energy + 0.3 * self.surge - 0.74) / 0.18).clamp(0.0, 1.0) * ((0.66 - self.warm) / 0.22).clamp(0.0, 1.0);
+        self.storm += (dark - self.storm) * (1.0 - (-dt / if dark > self.storm { 1.6 } else { 6.0 }).exp());
+        // It is let go at once.
+        let slow = if h.tension > self.tense { 0.35 } else { 0.09 };
+        self.tense += (h.tension - self.tense) * (1.0 - (-dt / slow).exp());
         self.best = (self.best - dt / 150.0).max(h.energy);
         // The music has fallen back: it is over sooner.
         if self.clock < self.hold && h.energy < self.then - FALLS && self.since > 3.0 {
@@ -923,16 +1074,20 @@ impl Dj {
         let k = 1.0 - (-dt / self.rise).exp();
         self.soft += (self.pulse - self.soft) * k;
         self.bump += (self.soft - self.bump) * k;
+        // What turns or hops by the beat glides from one to the next: off within a picture or two, and there well before the one after.
+        let k = 1.0 - (-dt / (h.every * 0.16).clamp(0.045, 0.085)).exp() as f64;
+        self.strides[0] += (self.picks as f64 - self.strides[0]) * k;
+        self.strides[1] += (self.strides[0] - self.strides[1]) * k;
         // Between the beats it slows down and with each it sets off again. What rushes past one does so for a moment and then goes
         // on at ease, or it would be nothing but fast: only what carries it is less then, not the push.
-        let rushes = part(self.to).family == Family::Tunnel || RUSHES.contains(&LOOKS[self.to].0);
+        let rushes = part(self.to).family == Family::Tunnel || mixes::rushes(self.to) || RUSHES.contains(&LOOKS[self.to].0);
         let most = lerp(0.36, 1.45, e) * (1.0 + 0.35 * self.lift + 0.35 * self.surge);
         let going = most * (0.32 + 0.70 * self.loud);
         let full_ = ((going - 0.66) / 0.45).clamp(0.0, 1.0) * (1.0 - self.surge).max(0.0);
         let slow = if full_ > self.tired { 4.0 } else { 2.5 };
         to(&mut self.tired, full_, slow);
         let now = going * (1.0 - if rushes { 0.55 } else { 0.22 } * self.tired) + most * 1.75 * self.bump * lerp(0.4, 1.0, e);
-        to(&mut self.rate, now.max(0.12), if room(self.to) { 0.12 } else { 0.06 });
+        to(&mut self.rate, now.max(0.12), if deep(self.to) { 0.12 } else { 0.06 });
         // Where a hard beat and a soft one take turns some sway along: on with the hard one, back a little with the soft one. For
         // two bars, and then two bars straight on.
         if beat {
@@ -943,7 +1098,7 @@ impl Dj {
             self.aim = if sways && self.shown / 8 % 2 == 1 && !hard { -0.6 } else { 1.0 };
         }
         // Before a drop it hardly moves, and draws back a little.
-        let held = ((BREATH - self.lift) / 0.25).clamp(0.0, 1.0) * ((self.best - e) / 0.12).clamp(0.0, 1.0);
+        let held = (((BREATH - self.lift) / 0.25).clamp(0.0, 1.0) * ((self.best - e) / 0.12).clamp(0.0, 1.0)).max(self.tense);
         let aim = if self.mix < 1.0 { 1.0 } else { self.aim };
         to(&mut self.turn, aim * (1.0 - 0.6 * held), 0.10);
         self.run += (dt * self.feel.speed * self.rate * self.turn * lerp(pace(self.from), pace(self.to), self.mix)) as f64;
@@ -998,11 +1153,11 @@ impl Dj {
         // been rushing on for long goes earlier. While a song holds its breath nothing changes.
         let wow = 1.0 + 0.5 * part(self.to).wow;
         let stay = self.feel.stay * wow;
-        let long = if self.set > 0 { LONG_HIS } else { LONG } * stay * (1.25 - 0.5 * e) * (1.0 - 0.25 * self.tired * rushes as u8 as f32) * if self.lift < BREATH { 1.6 } else { 1.0 };
-        if self.due.is_none() && (new && self.since > STAY * stay && self.lift > BREATH || self.since > long || self.wrong > WRONG) {
+        let long = if self.set > 0 { LONG_HIS } else { LONG } * stay * (1.25 - 0.5 * e) * (1.0 - 0.25 * self.tired * rushes as u8 as f32) * if self.lift < BREATH || self.tense > DUE { 1.6 } else { 1.0 };
+        if self.due.is_none() && (new && self.since > STAY * stay && self.lift > BREATH && self.tense < DUE || self.since > long || self.wrong > WRONG) {
             self.due = Some(self.clock);
         }
-        if let Some(late) = self.due.map(|d| self.clock - d).filter(|l| *l >= 0.0 && self.mix >= 1.0) {
+        if let Some(late) = self.due.map(|d| self.clock - d).filter(|l| *l >= 0.0 && self.mix >= 1.0 && (self.tense < DUE || *l > WAITS)) {
             if self.sure >= 0.4 {
                 // Done on the next beat that leaves it enough time; the calmer the song, the more it takes.
                 let (every, least) = (h.every.max(0.2), lerp(1.45, 0.5, e) * self.feel.blend);
@@ -1011,7 +1166,7 @@ impl Dj {
                 // Best of all where a bar begins, if one can tell and it is not far.
                 if let Some(bar) = self.bar() {
                     let more = (bar as f32 + 4.0 - (left - 1.0 + self.phase).round().rem_euclid(4.0)).rem_euclid(4.0);
-                    left += if more * every < 1.3 && late < 0.1 { more } else { 0.0 };
+                    left += if more * every < 0.95 && late < 0.1 { more } else { 0.0 };
                 }
                 self.change(Way::Onto(left, left), false);
             } else if beat && h.kick > 0.4 {
@@ -1029,7 +1184,7 @@ impl Dj {
     /// All of it for the graphics chip. `strong`: how far the light has come on.
     pub fn sheet(&self, (w, h): (f32, f32), full: f32, strong: f32) -> Sheet {
         let b = &self.bands;
-        let mut s = [[0.0; 4]; 23];
+        let mut s: Sheet = [[0.0; 4]; 27];
         s[0] = [w, h, w / h, full];
         let [was, is] = self.begins.map(|b| [(self.run - b.0) as f32, (self.time - b.1) as f32]);
         s[1] = [is[0], is[1], self.phase, self.sure];
@@ -1039,13 +1194,14 @@ impl Dj {
         let push = |v: f32| if self.feel.power <= 1.0 { v * self.feel.power } else { 1.0 - (1.0 - v.min(1.0)).powf(self.feel.power) };
         s[3] = [push(self.bump), push(self.drop), strong, (self.picks % 4096) as f32];
         s[4] = [push(b[0]), push(b[1]), push(b[2]), push(b[3])];
-        s[5][0] = push(b[4]);
+        (s[5][0], s[5][3]) = (push(b[4]), self.tense);
         for (i, v) in self.bars.iter().enumerate() {
             s[6 + i / 4][i % 4] = *v;
         }
         s[12..16].copy_from_slice(&self.rings);
         // How far this one jumps with the beat is laid in with its colours.
         s[21] = [0.0, self.surge, push(self.bump), push(self.loud)];
+        (s[26][0], s[26][1]) = ((self.strides[1] % 4096.0) as f32, self.storm);
         s
     }
 }
@@ -1091,6 +1247,14 @@ mod tests {
             }
         }
     }
+    /// What has to be asked for to see it.
+    fn kind_of(l: usize) -> usize {
+        match part(l).family {
+            Family::Game => GAMES,
+            Family::Anime => ANIME,
+            _ => NORMAL,
+        }
+    }
     /// Music that lies just there.
     fn at(t: f32, is: [f32; 3]) -> Heard {
         let v: [f32; 3] = std::array::from_fn(|k| REAL[k].0 + (is[k] - if k == 1 { BRIGHTER } else { 0.0 }) * (REAL[k].1 - REAL[k].0));
@@ -1100,12 +1264,13 @@ mod tests {
     #[test]
     fn what_is_shown_always_suits_the_music() {
         for set in 0..SETS {
-            let own: Vec<usize> = of(set, false).collect();
+            // Of what is mixed only a few themes are there for a song, so they may be better than this, but not worse.
+            let (own, mixed): (Vec<usize>, Vec<usize>) = of(set, false).filter(|l| kind_of(*l) == NORMAL).partition(|l| mixes::theme_of(*l).is_none());
             for i in 0..75 {
                 let is = [(i % 5) as f32 / 4.0, (i / 5 % 5) as f32 / 4.0, (i / 25) as f32 / 2.0];
                 let best = own.iter().copied().filter(|l| (LOOKS[*l].1[0] - is[0]).abs() <= FAR).map(|l| Dj::fits(l, is)).fold(f32::MAX, f32::min);
                 let all = play(set, 240.0, |t| at(t, is));
-                assert!(all.iter().all(|x| own.contains(&x.1)), "{set} {is:?}");
+                assert!(all.iter().all(|x| own.contains(&x.1) || mixed.contains(&x.1)), "{set} {is:?}");
                 for (t, l) in all.iter().filter(|x| x.0 > 8.0) {
                     assert!(Dj::fits(*l, is) <= best + 2.0 * NEAR + 0.02 + if set > 0 { 2.2 * AKIN } else { 0.0 }, "{set} {is:?} at {t}: {} {:.2}, best {best:.2}", LOOKS[*l].0, Dj::fits(*l, is));
                 }
@@ -1154,9 +1319,60 @@ mod tests {
     }
     #[test]
     fn every_look_comes_for_the_music_it_was_made_for() {
-        for (set, l) in (0..SETS).flat_map(|s| of(s, false).filter(move |l| s == 0 || akin(s, *l)).map(move |l| (s, l))) {
-            let all = play(set, 480.0, |t| at(t, LOOKS[l].1));
-            assert!(all.iter().any(|x| x.1 == l), "{} never came in {set}: {:?}", LOOKS[l].0, all.iter().map(|x| LOOKS[x.1].0).collect::<Vec<_>>());
+        // One long evening of such music after the other, until it was there. What is mixed comes in turns, so it takes longer.
+        let all: Vec<(usize, usize)> = (0..SETS).flat_map(|s| of(s, false).filter(move |l| s == 0 || akin(s, *l)).map(move |l| (s, l))).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let (most, late) = (std::sync::Mutex::new((0, 0)), std::sync::Mutex::new(vec![]));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| while let Some((set, l)) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let (mut d, mut songs) = (Dj::new(*l as u32 * 5 + 1), 0);
+                    d.world = kind_of(*l);
+                    while songs < 400 && d.to != *l {
+                        d.anew(*set);
+                        for i in 0..20 * 240 {
+                            let t = i as f32 / 20.0;
+                            // The greatest wait for a great moment, so every other song has some.
+                            d.step(&Heard { parts: (t / 23.0) as u32, drops: if songs % 2 == 1 { ((t + 20.0) / 50.0) as u32 } else { 0 }, ..at(t, LOOKS[*l].1) }, 0.05, 0.0);
+                            if d.to == *l { break }
+                        }
+                        songs += 1;
+                    }
+                    assert!(songs < 400, "{} never came in {set}", LOOKS[*l].0);
+                    let mut m = most.lock().unwrap();
+                    late.lock().unwrap().push(songs);
+                    *m = (*m).max((songs, *l));
+                });
+            }
+        });
+        let (songs, l) = *most.lock().unwrap();
+        let mut late = late.into_inner().unwrap();
+        late.sort_unstable();
+        println!("COMES each within {songs} songs that suit it, half of them within {}, nine of ten within {}, the last was {}", late[late.len() / 2], late[late.len() * 9 / 10], LOOKS[l].0);
+    }
+    /// The themes take turns, so that nobody sees the same ones song after song, and each song is about few of them.
+    #[test]
+    fn themes_take_turns() {
+        for theme in [None, Some(Family::Game), Some(Family::Anime)] {
+            let (mut d, mut seen, mut per) = (Dj::new(8), std::collections::HashSet::new(), 0);
+            (d.theme, d.world) = (theme, 3);
+            for song in 0..60 {
+                d.anew(0);
+                let mut now = std::collections::HashSet::new();
+                let is = [0.15 + 0.8 * (song * 7 % 10) as f32 / 9.0, 0.3 + 0.6 * (song * 3 % 7) as f32 / 6.0, 0.7 - 0.5 * (song * 7 % 10) as f32 / 9.0];
+                for i in 0..20 * 200 {
+                    let t = i as f32 / 20.0;
+                    d.step(&Heard { parts: (t / 23.0) as u32, ..at(t, is) }, 0.05, 1.0);
+                    if t > 8.0 {
+                        now.extend(mixes::theme_of(d.to));
+                    }
+                }
+                assert!(now.len() <= 2 * GUESTS);
+                per += now.len();
+                seen.extend(now);
+            }
+            println!("GUESTS {theme:?}: {} of {} themes in 60 songs, {:.1} a song", seen.len(), mixes::THEMED, per as f32 / 60.0);
+            assert!(theme.is_some() || seen.len() * 10 > mixes::THEMED * 8, "{}", seen.len());
         }
     }
     /// After three days of music it moves as evenly as in the first minute, and still changes.
@@ -1259,9 +1475,10 @@ mod tests {
         for l in (0..LOOKS.len()).filter(|l| room(*l)) {
             let set = (0..SETS).find(|s| of(*s, true).any(|x| x == l)).unwrap();
             let mut there = false;
-            // There are many by now, so not every one comes on every evening.
-            for seed in 0..40 {
-                let mut d = Dj::new(l as u32 + 97 * seed);
+            // There are many by now, so not every one comes on every evening; but what was there lately waits, and that is remembered.
+            let mut d = Dj::new(l as u32);
+            d.world = kind_of(l);
+            for _ in 0..200 {
                 d.anew(set);
                 for i in 0..30 * 160 {
                     let t = i as f32 / 30.0;
@@ -1289,18 +1506,19 @@ mod tests {
     fn it_changes_with_the_song_and_on_the_beat() {
         // What it opens with may be given up soon. Then: a new part after 20 seconds, and one after 24, which is too soon.
         let show = |long: f32, h: fn(f32) -> Heard| show(long, h).into_iter().filter(|x| x.0 > 8.0).collect::<Vec<_>>();
-        let all = show(40.0, |t| Heard { parts: (t > 20.1) as u32 + (t > 24.0) as u32, ..at(t, [0.52, 0.5, 0.35]) });
-        assert!((all[0].0 - 20.1).abs() < 0.06 && all.len() == 1, "it sets out at once: {all:?}");
+        let all = show(45.0, |t| Heard { parts: (t > 28.1) as u32 + (t > 32.0) as u32, ..at(t, [0.52, 0.5, 0.35]) });
+        assert!((all[0].0 - 28.1).abs() < 0.06 && all.len() == 1, "it sets out at once: {all:?}");
         let all = show(30.0, |t| Heard { drops: (t > 20.1) as u32, ..at(t, [0.52, 0.5, 0.35]) });
         assert!((all[0].0 - 20.1).abs() < 0.05, "a drop does not wait: {}", all[0].0);
     }
     /// Of those that suit a song about equally most have their turn before one comes again, and hardly ever two of a family in a row.
     #[test]
     fn there_is_always_something_new() {
-        for set in 0..SETS {
+        for (set, world) in (0..SETS).map(|s| (s, NORMAL)).chain([(0, GAMES), (0, ANIME)]) {
             for whole in [0.0, 1.0] {
                 for is in [[0.2, 0.7, 0.7], [0.5, 0.6, 0.5], [0.85, 0.6, 0.35]] {
                     let (mut d, mut all) = (Dj::new(7), vec![]);
+                    d.world = world;
                     d.anew(set);
                     for i in 0..75 * 1500 {
                         let t = i as f32 / 75.0;
@@ -1312,8 +1530,8 @@ mod tests {
                     let kinds = all.iter().collect::<std::collections::HashSet<_>>().len();
                     let again = (0..all.len()).filter_map(|i| all[i + 1..].iter().position(|x| *x == all[i])).min().unwrap_or(99);
                     let alike = all.windows(2).filter(|w| part(w[0]).family == part(w[1]).family).count();
-                    println!("VARIETY {set} {whole} {is:?}: {kinds} looks in {} changes, the same again after {again}, alike {alike}", all.len());
-                    assert!(kinds >= 9 && again >= 4 && (set > 0 || alike * 5 < all.len()), "{set} {whole} {is:?}: {kinds} {again} {alike}: {:?}", all.iter().map(|l| LOOKS[*l].0).collect::<Vec<_>>());
+                    println!("VARIETY {set}/{world} {whole} {is:?}: {kinds} looks in {} changes, the same again after {again}, alike {alike}", all.len());
+                    assert!(kinds >= if world == NORMAL { 9 } else { 6 } && again >= 4 && (set > 0 || world != NORMAL || alike * 5 < all.len()), "{set}/{world} {whole} {is:?}: {kinds} {again} {alike}: {:?}", all.iter().map(|l| LOOKS[*l].0).collect::<Vec<_>>());
                 }
             }
         }
@@ -1330,7 +1548,7 @@ mod tests {
                 for k in 0..50 * 900 {
                     let t = k as f32 / 50.0;
                     d.step(&Heard { parts: (t / 23.0) as u32, ..at(t, is) }, 0.02, 1.0);
-                    deep += room(d.to) as u32;
+                    deep += super::deep(d.to) as u32;
                 }
                 let share = deep as f32 / (50.0 * 900.0);
                 (sum, n) = (sum + share, n + 1.0);
@@ -1350,7 +1568,7 @@ mod tests {
                     let is = [0.15 + 0.18 * i as f32, 0.7, 0.6 - 0.06 * i as f32];
                     let best = of(0, false).filter(|l| (LOOKS[*l].1[0] - is[0]).abs() <= FAR).map(|l| Dj::fits(l, is)).fold(f32::MAX, f32::min);
                     let mut d = Dj::new(21 + i);
-                    d.theme = t0;
+                    (d.theme, d.world) = (t0, 3);
                     for k in 0..50 * 600 {
                         let t = k as f32 / 50.0;
                         d.step(&Heard { parts: (t / 23.0) as u32, ..at(t, is) }, 0.02, 0.0);
@@ -1434,6 +1652,60 @@ mod tests {
         }
         println!("RUSH {speed:.2?}");
         assert!(speed[3] > 1.25 * speed[25] && speed[31] > 1.3 * speed[25], "{speed:.2?}");
+    }
+    /// What nobody wants never comes, whatever the song, and what is there of it goes.
+    #[test]
+    fn only_what_is_wanted_is_shown() {
+        for kind in [NORMAL, GAMES, ANIME, 3, GAMES, NORMAL] {
+            for theme in [None, Some(Family::Game), Some(Family::Anime)] {
+                let mut d = Dj::new(77 + kind as u32);
+                d.world = (kind + 1) % 4;
+                let (mut seen, mut was) = (std::collections::HashSet::new(), usize::MAX);
+                d.theme = theme;
+                for i in 0..75 * 700 {
+                    let t = i as f32 / 75.0;
+                    if i == 75 * 60 {
+                        d.stay_with(kind);
+                    }
+                    d.step(&Heard { parts: (t / 14.0) as u32, ..at(t, [0.2 + 0.7 * (t / 90.0).fract(), 0.6, 0.5]) }, 1.0 / 75.0, 1.0);
+                    let f = part(d.to).family;
+                    assert!(t < 75.0 || match kind { NORMAL => !matches!(f, Family::Game | Family::Anime), GAMES => f == Family::Game, ANIME => f == Family::Anime, _ => true }, "{} at {t}", LOOKS[d.to].0);
+                    if t > 75.0 && d.to != was {
+                        was = d.to;
+                        seen.insert(was);
+                    }
+                }
+                // And hardly anything twice within ten minutes.
+                assert!(seen.len() >= 12, "{kind}: {}", seen.len());
+            }
+        }
+    }
+    /// While a great moment is due nothing new begins, and all of it draws in; with it everything is let go.
+    #[test]
+    fn it_holds_its_breath_before_a_great_moment() {
+        let mut held = 0;
+        for seed in 0..30 {
+            let mut d = Dj::new(seed * 31 + 5);
+            let (mut was, mut slow, mut fast) = (0, 0.0, 0.0);
+            for i in 0..75 * 50 {
+                let t = i as f32 / 75.0;
+                let due = if (30.0..36.0).contains(&t) { (t - 30.0) / 4.0 } else { 0.0 };
+                // A new part right in the middle of it.
+                d.step(&Heard { parts: (t > 33.0) as u32 + (t > 36.0) as u32, drops: (t > 36.0) as u32, tension: due.min(1.0), ..at(t, [0.6, 0.6, 0.5]) }, 1.0 / 75.0, 1.0);
+                if (32.5..35.9).contains(&t) {
+                    held += (d.to != was) as u32;
+                    slow += d.rate * d.turn;
+                }
+                if (36.1..39.5).contains(&t) {
+                    fast += d.rate * d.turn;
+                }
+                if t > 35.8 && t < 35.9 { assert!(d.sheet((16.0, 9.0), 1.0, 1.0)[5][3] > 0.8) }
+                if t > 36.5 && t < 36.6 { assert!(d.sheet((16.0, 9.0), 1.0, 1.0)[5][3] < 0.05) }
+                was = d.to;
+            }
+            assert!(fast > 1.6 * slow, "{slow} {fast}");
+        }
+        assert!(held <= 2, "{held} of 30 changed before it");
     }
     /// What comes may bring its own way with it, but nothing rushes in while the music is quiet.
     #[test]

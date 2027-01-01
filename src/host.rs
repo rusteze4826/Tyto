@@ -47,10 +47,14 @@ pub fn watch_files(tell: fn()) {
 /// A part does not outlive whoever has started it: nobody would be left who could end it or bring it back. The number of that
 /// process comes as the second word. `end`: how it is asked to; it gets a moment for that.
 pub fn end_with_parent(end: fn()) {
-    let Some(p) = std::env::args().nth(2).and_then(|n| n.parse().ok()).and_then(|n| crate::sys::process(n, PROCESS_SYNCHRONIZE)) else { return };
+    let Some(pid) = std::env::args().nth(2).and_then(|n| n.parse().ok()) else { return };
     // Held until the end of this process.
-    let h = p.0 .0 as usize;
-    std::mem::forget(p);
+    let h = match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+        Ok(h) => h.0 as usize,
+        // Gone before this one could look. Nothing has been made yet, so nothing is left behind.
+        Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => std::process::exit(0),
+        Err(_) => return,
+    };
     let _ = std::thread::Builder::new().name("parent".into()).stack_size(64 * 1024).spawn(move || unsafe {
         if WaitForSingleObject(HANDLE(h as _), INFINITE) == WAIT_OBJECT_0 {
             end();

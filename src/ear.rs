@@ -9,6 +9,7 @@
 //! The sound comes in 50 times a second; the finer look at it, for chords and tempo, is taken five times and twice a second.
 use crate::brain;
 use crate::focus::{levels, Focus, Quick, RANGES, VOICE};
+use crate::swell::Swell;
 use std::f32::consts::TAU;
 use std::sync::Mutex;
 
@@ -37,14 +38,19 @@ pub struct Heard {
     /// Count the new parts of the song, and the moments when everything sets in at once.
     pub parts: u32,
     pub drops: u32,
+    /// How much a great moment is due, 0 to 1.
+    pub tension: f32,
     /// How much the deep bass, the kick, the snare, the hats and the voice lead, all 0 while nothing does, see `focus.rs`.
     pub focus: [f32; RANGES],
 }
 impl Heard {
-    pub const REST: Heard = Heard { bands: [0.0; BANDS], bars: [0.0; BARS], beats: 0, kick: 0.0, energy: 0.35, warm: 0.5, flow: 0.6, lift: 0.0, every: 0.5, phase: 0.0, sure: 0.0, parts: 0, drops: 0, focus: [0.0; RANGES] };
+    pub const REST: Heard = Heard { bands: [0.0; BANDS], bars: [0.0; BARS], beats: 0, kick: 0.0, energy: 0.35, warm: 0.5, flow: 0.6, lift: 0.0, every: 0.5, phase: 0.0, sure: 0.0, parts: 0, drops: 0, tension: 0.0, focus: [0.0; RANGES] };
 }
 pub static HEARD: Mutex<Heard> = Mutex::new(Heard::REST);
 
+/// What the swell has been told, to tune it by.
+#[cfg(feature = "shots")]
+pub static SWELLS: Mutex<Vec<f32>> = Mutex::new(Vec::new());
 /// Where `v` lies between two marks, 0 to 1.
 pub fn between(v: f32, from: f32, to: f32) -> f32 {
     ((v - from) / (to - from)).clamp(0.0, 1.0)
@@ -181,6 +187,8 @@ pub struct Ear {
     drops: u32,
     since_part: f32,
     since_drop: f32,
+    swell: Swell,
+    resting: bool,
     novel: (f32, f32),
     heard: f32,
     since: f32,
@@ -196,7 +204,7 @@ impl Default for Ear {
             fast: Spectrum::new(N), all: false, drums: Default::default(), any_since: 1.0, focus: Default::default(), quick: Default::default(), hard: 0.6, fine: Spectrum::new(FINE), was: [0.0; BARS], top: 1e-4, bass: 0.0, news: 0.0, high: 0.0, flat: -22.0, share: 0.0, centre: 10.0, hits: 1.0, colour: [0.0; 8], stirs: [0.0; 6], voice: (3.0, 0.3, 0.1), said: (0.0, 0.0, false), peaks: [(0.0, 0.0); PEAKS], at: 0, now: (0.0, 0.0, 0.0),
             low: vec![0.0; FINE], low_at: 0, sum: (0.0, 0), seen: vec![], tonal: -20.0, steady: 0.8, chords: [0.0; 12], clear: 2.0, look: 0.0,
             env: [0.0; NEWS], env_at: 0, step: (0.0, 0.0), every: 0.5, phase: 0.0, sure: 0.0, tempo: 0.0,
-            pages: vec![], page: ([0.0; TALL], 0.0), usual: None, lift: 0.0, parts: 0, drops: 0, since_part: 0.0, since_drop: 9.0, novel: (0.0, 0.0), heard: 0.0, since: 1.0, energy: 0.35, warm: 0.5, flow: 0.6, beats: 0, kick: 0.0,
+            pages: vec![], page: ([0.0; TALL], 0.0), usual: None, lift: 0.0, parts: 0, drops: 0, since_part: 0.0, since_drop: 9.0, swell: Swell::default(), resting: false, novel: (0.0, 0.0), heard: 0.0, since: 1.0, energy: 0.35, warm: 0.5, flow: 0.6, beats: 0, kick: 0.0,
         }
     }
 }
@@ -244,7 +252,12 @@ impl Ear {
         let hz = rate / N as f32;
         let mag = self.fast.of(ring, at);
         let part = parts(mag, rate);
+        let power_of = |r: std::ops::Range<usize>| db(part[r].iter().map(|m| m * m).sum());
+        let (deep, bright) = (power_of(0..5), power_of(14..BARS));
         self.drums.step(mag, rate, dt, if self.all { 1.0 } else { self.focus.share[VOICE] });
+        #[cfg(feature = "shots")]
+        SWELLS.lock().unwrap().extend([deep, bright, db(power)]);
+        let falls = self.swell.step(deep, bright, db(power), dt);
         let level = levels(|i| self.drums.both(i, mag), rate);
         self.top = part.iter().copied().fold(self.top * (1.0 - 0.08 * dt), f32::max).max(1e-6);
         let tall = part.map(|m| (1.0 + 60.0 * m / self.top).ln());
@@ -324,6 +337,14 @@ impl Ear {
             self.chords(rate / EVERY as f32);
         }
         self.beat(all + bass, dt);
+        if falls && self.since_drop > 8.0 {
+            self.sets_in();
+        }
+        // And the bass going for good is a new part, whatever else goes on.
+        if std::mem::replace(&mut self.resting, self.swell.rests()) != self.resting && self.resting && self.since_part > 9.0 {
+            self.parts = self.parts.wrapping_add(1);
+            self.since_part = 0.0;
+        }
         self.book(&part, power, dt);
         self.judge(dt);
     }
@@ -466,12 +487,16 @@ impl Ear {
         }
         let jump = |k: usize, from: usize| mean(n - 2..n, k) - mean(n - from..n - 2, k);
         if jump(TALL - 1, 8) > 5.0 && (jump(0, 8) > 7.0 || jump(1, 8) > 7.0) && self.since_drop > 8.0 {
-            self.drops = self.drops.wrapping_add(1);
-            if self.since_part > 3.0 {
-                self.parts = self.parts.wrapping_add(1);
-            }
-            (self.since_drop, self.since_part) = (0.0, 0.0);
+            self.sets_in();
         }
+    }
+    /// The great moment is here.
+    fn sets_in(&mut self) {
+        self.drops = self.drops.wrapping_add(1);
+        if self.since_part > 3.0 {
+            self.parts = self.parts.wrapping_add(1);
+        }
+        (self.since_drop, self.since_part) = (0.0, 0.0);
     }
     pub fn signs(&self) -> [f32; SIGNS] {
         let peak = self.peaks.iter().map(|p| p.0).fold(1e-6, f32::max);
@@ -505,10 +530,15 @@ impl Ear {
     pub fn moving(&self) -> &[f32] {
         self.drums.mag()
     }
+    #[cfg(feature = "shots")]
+    pub fn swell(&self) -> [f32; 4] {
+        self.swell.told()
+    }
     /// Another song has begun.
     pub fn anew(&mut self) {
         (self.heard, self.usual, self.since_part, self.novel) = (0.0, None, 0.0, (0.0, 0.0));
         self.pages.clear();
+        self.swell = Swell::default();
         self.lift = 0.0;
         self.chords = [0.0; 12];
         self.energy = self.energy.min(0.45);
@@ -517,7 +547,7 @@ impl Ear {
     }
     /// Everything there is to say, except for the levels.
     pub fn tell(&self) -> Heard {
-        Heard { focus: if self.focus.leads.is_some() { self.focus.share } else { [0.0; RANGES] }, beats: self.beats, kick: self.kick, energy: self.energy, warm: self.warm, flow: self.flow, lift: self.lift, every: self.every, phase: self.phase, sure: self.sure, parts: self.parts, drops: self.drops, ..Heard::REST }
+        Heard { focus: if self.focus.leads.is_some() { self.focus.share } else { [0.0; RANGES] }, beats: self.beats, kick: self.kick, energy: self.energy, warm: self.warm, flow: self.flow, lift: self.lift, every: self.every, phase: self.phase, sure: self.sure, parts: self.parts, drops: self.drops, tension: self.swell.tension, ..Heard::REST }
     }
 }
 /// The spectrum in so many parts, evenly spaced to the ear.

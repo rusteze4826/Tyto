@@ -3,7 +3,7 @@ use crate::companion::{self, Is};
 use crate::pages::{Job, Page, Switch};
 use crate::ui::{Act, Base, Ui, IN};
 use crate::wish::{self, Dial};
-use crate::{app, genre, music, state, tray, update, watch};
+use crate::{app, genre, music, rig, state, tray, update, watch, words};
 use smooth_compose::Align;
 use smooth_shapes::rect;
 
@@ -20,6 +20,7 @@ pub fn keep(s: Switch, on: bool) -> bool {
         Switch::Main => main,
         Switch::Shy => shy,
         Switch::Plugged => plugged,
+        Switch::Card => music::CARD,
         Switch::Updates => update::SWITCH,
         Switch::Genre => {
             genre::switched(on);
@@ -44,11 +45,24 @@ pub fn keep(s: Switch, on: bool) -> bool {
     watch::tell(watch::RELOAD);
     true
 }
+/// The words of the songs: not at all, in the scene, or beside the player.
+pub fn lyrics(i: usize) {
+    if i > 0 {
+        state::edit(|v| v[words::WHERE] = ["scene", "player"][(i > 1) as usize].into());
+    }
+    words::switched(i > 0);
+}
 /// All of it as it came, but for what is seen at all: that stays off, for whoever wants everything gone.
 pub fn undo() {
     music::SWITCHES.iter().chain(&music::MORE).for_each(|k| state::set(k, false));
+    state::edit(|v| v[music::SCENES] = music::KINDS[0].into());
+    state::set(music::CARD, false);
     wish::reset(wish::ALL);
     genre::switched(false);
+    state::edit(|v| for k in [words::WHERE, music::SEAT] {
+        v.as_object_mut().map(|o| o.remove(k));
+    });
+    words::switched(false);
 }
 
 // ---- Music ----
@@ -57,7 +71,7 @@ static PLAYER: [&Dial; 3] = [&wish::CORNER_HOLD, &wish::PLAYER_STAY, &wish::PAUS
 static BAR: [&Dial; 1] = [&wish::COVER_STAY];
 static SOUND: [&Dial; 1] = [&wish::LATE];
 static MOVES: [&Dial; 4] = [&wish::SCENE_STAY, &wish::BLEND, &wish::SPEED, &wish::POWER];
-static PICTURE: [&Dial; 2] = [&wish::BRIGHT, &wish::RATE];
+static PICTURE: [&Dial; 3] = [&wish::BRIGHT, &wish::DETAIL, &wish::RATE];
 static ROUND: [&Dial; 1] = [&wish::ROUND];
 
 fn different(m: &Base, all: &[&[&Dial]]) -> &'static str {
@@ -97,6 +111,20 @@ pub fn look(ui: &mut Ui, m: &Base) {
     });
     ui.dials(m, "Movement", &MOVES);
     ui.dials(m, "Picture", &PICTURE);
+    if wish::DETAIL.of(&m.st) == 2160 && rig::here().choice() {
+        ui.card(|ui| {
+            let t = format!("The chip in the processor rarely manages all of 4K. With this on, the {} paints fullscreen scenes while you sit back, and is let go of when you come back. Never on battery.", rig::here().high());
+            ui.choice(m, Switch::Card, &format!("Use the {} for 4K", rig::here().high()), &t, state::on(&m.st, music::CARD));
+        });
+    }
+    ui.heading("Scenes");
+    ui.card(|ui| {
+        let kind = music::kind(&m.st);
+        ui.y += IN;
+        ui.pick(&["Normal", "Games", "Anime", "All mixed"], Some(kind), Act::Scenes);
+        ui.y += 10.0;
+        ui.y += ui.para(["Cities, seas, stages and mountains, and light that moves with the song.", "Places as in games: fortresses, ruins, race tracks, dungeons.", "Places as in anime: summer skies, rooftops, shrines, storms at sea.", "Something of each, as it suits the song."][kind], ui.x + IN, ui.y, ui.w - 2.0 * IN, 12.0, 400, ui.pal.dim) + 14.0;
+    });
     ui.heading("In fullscreen");
     let rgb = m.st[music::TONES].as_str() == Some("rgb");
     ui.card(|ui| {
@@ -106,6 +134,26 @@ pub fn look(ui: &mut Ui, m: &Base) {
         }
         ui.choice(m, Switch::Vinyl, "Spinning vinyl", "The cover as a record that moves with the beat.", m.st[music::SHAPE].as_str() == Some("vinyl"));
     });
+    seats(ui, m);
+}
+/// Where the player and the words are on the whole screen.
+fn seats(ui: &mut Ui, m: &Base) {
+    let mut some = |title: &str, names: &[&str], on: usize, act: fn(usize) -> Act, what: &str| ui.card(|ui| {
+        ui.line(title, rect(ui.x + IN, ui.y + 12.0, ui.w - 2.0 * IN, 20.0), 13.5, 600, ui.pal.text, Align::Left);
+        ui.y += 42.0;
+        ui.pick(names, Some(on), act);
+        ui.y += 10.0;
+        ui.y += ui.para(what, ui.x + IN, ui.y, ui.w - 2.0 * IN, 12.0, 400, ui.pal.dim) + 14.0;
+    });
+    let (words_, beside, corner) = (state::on(&m.st, words::SWITCH), words::beside(&m.st), music::in_corner(&m.st));
+    some("Player", &["In the middle", "Top right"], corner as usize, Act::Seat, if corner { "The scene has the whole screen to itself." } else { "Large, with the cover. Lyrics send it to the top right." });
+    let on = if !words_ { 0 } else { 1 + beside as usize };
+    let what = match on {
+        0 => "Shown as somebody sings them: large in the scene, or as a list below the player. They come from your music files or from lrclib.net. It gets the title, the artist and the length of each new song and, like any website, your internet address.",
+        1 => "The words land in the scene as they are sung, in letters that suit it. From your music files or lrclib.net, which gets title, artist and length of each new song and, like any website, your internet address.",
+        _ => "The player at the top right opens and lists them line by line. Click a line to go there. From your music files or lrclib.net, which gets title, artist and length of each new song and, like any website, your internet address.",
+    };
+    some("Lyrics", &["Off", "In the scene", "Below the player"], on, Act::Lyrics, what);
 }
 pub fn timing(ui: &mut Ui, m: &Base) {
     ui.dials(m, "Light", &LIGHT);

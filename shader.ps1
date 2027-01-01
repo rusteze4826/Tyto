@@ -1,9 +1,11 @@
 # Turns src\light.hlsl into what the graphics chip reads, with the compiler that is part of Windows. build.ps1 calls it.
-param([switch]$Force)
+#   -From 255   only what comes after the first 255 programs, for when nothing before them was touched
+#   -Only 3,7   only these programs
+param([switch]$Force, [int]$From = 0, [int[]]$Only = @())
 $ErrorActionPreference = 'Stop'
-$from = "$PSScriptRoot\src\light.hlsl"
+$text = "$PSScriptRoot\src\light.hlsl"
 $to = "$PSScriptRoot\src\light.bin"
-$stamp = (Get-Item -LiteralPath $from).LastWriteTimeUtc
+$stamp = (Get-Item -LiteralPath $text).LastWriteTimeUtc
 if (-not $Force -and (Test-Path -LiteralPath $to) -and (Get-Item -LiteralPath $to).LastWriteTimeUtc -ge $stamp) { exit 0 }
 Add-Type -TypeDefinition @'
 using System; using System.IO; using System.Runtime.InteropServices;
@@ -31,15 +33,24 @@ public static class Hlsl {
   }
   // The first is for the corners, the others are the looks, the bar and what smooths edges. Each has its length before it, as it
   // is and packed.
-  public static string All(string from, int looks, string to) {
-    using (var w = new BinaryWriter(File.Create(to))) {
+  public static string All(string from, int looks, string to, int first, int[] only) {
+    if (only.Length > 0) first = looks;
+    string say;
+    // What is there already, packed as it is.
+    var kept = new byte[looks + 1][]; var size = new int[looks + 1];
+    if (first > 0) using (var r = new BinaryReader(File.OpenRead(to))) for (int i = 0; i <= first && r.BaseStream.Position < r.BaseStream.Length; i++) { size[i] = r.ReadInt32(); kept[i] = r.ReadBytes(r.ReadInt32()); }
+    foreach (int i in only) kept[i + 1] = null;
+    using (var w = new BinaryWriter(File.Create(to + ".new"))) {
       // Several at a time, but never so many that nothing else gets a turn.
       var all = new byte[looks + 1][]; var how = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) };
-      try { System.Threading.Tasks.Parallel.For(-1, looks, how, i => { all[i + 1] = i < 0 ? Make(from, "vs", "vs_5_0") : Make(from, "p" + i, "ps_5_0"); }); } catch (AggregateException e) { throw e.InnerException; }
-      long whole = 0; foreach (var b in all) { var p = Pack(b); whole += b.Length; w.Write(b.Length); w.Write(p.Length); w.Write(p); }
-      return "light.bin: " + w.BaseStream.Position + " bytes for " + looks + " programs of " + whole;
+      try { System.Threading.Tasks.Parallel.For(-1, looks, how, i => { if (kept[i + 1] == null) all[i + 1] = i < 0 ? Make(from, "vs", "vs_5_0") : Make(from, "p" + i, "ps_5_0"); }); } catch (AggregateException e) { throw e.InnerException; }
+      long whole = 0; for (int i = 0; i <= looks; i++) { var p = kept[i] ?? Pack(all[i]); int n = kept[i] == null ? all[i].Length : size[i]; whole += n; w.Write(n); w.Write(p.Length); w.Write(p); }
+      say = "light.bin: " + w.BaseStream.Position + " bytes for " + looks + " programs of " + whole;
     }
+    File.Delete(to); File.Move(to + ".new", to); return say;
   }
 }
 '@
-try { [Hlsl]::All($from, 255, $to) } catch { if (Test-Path -LiteralPath $to) { Remove-Item -LiteralPath $to }; throw }
+# The last program there is says how many there are.
+$many = [int]([regex]::Matches([IO.File]::ReadAllText($text), 'float4 p(\d+)\(') | Select-Object -Last 1).Groups[1].Value + 1
+try { [Hlsl]::All($text, $many, $to, $From, $Only) } catch { if (Test-Path -LiteralPath "$to.new") { Remove-Item -LiteralPath "$to.new" }; throw }

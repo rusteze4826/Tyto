@@ -5,7 +5,7 @@
 //! to choose among looks that suit it about equally.
 use crate::cast::{find, Family};
 use crate::dj::LOOKS;
-use crate::{app, state, sys, update};
+use crate::{app, mixes, state, sys, update};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -83,6 +83,29 @@ fn looks(k: Kind) -> &'static [&'static str] {
         Game => &["invaders", "falling", "maze", "platform", "barrage", "pixelfire", "highway", "pinball", "dungeon", "voxels", "trails", "asteroids", "coaster", "arcade", "slices", "rainbow", "planet", "snow", "cubes", "blocks"],
     }
 }
+/// And which themes of `mixes.rs`.
+fn themes(k: Kind) -> &'static [&'static str] {
+    match k {
+        Electric => &["concert", "nightdrive", "orbitstation", "neonarcade", "neonmoon"],
+        Retro => &["nightdrive", "vinylroom", "palmracer", "neonarcade", "pixelquest"],
+        Rap => &["rooftop", "nightdrive", "mushroomwood", "garagebay", "streetrun"],
+        Rock => &["concert", "desert", "highsea", "hellforge"],
+        Heavy => &["concert", "inkcarnival", "gravehill", "hellforge", "bloodalley"],
+        Calm => &["alpinelake", "bamboo", "reef", "snowvillage", "canal", "greenhouse", "riverbridge", "campfire"],
+        Groove => &["vinylroom", "rooftop", "canal", "funfair"],
+        Trippy => &["mushroomwood", "reef", "orbitstation", "slimejungle", "endlessstair"],
+        Pop => &["balloons", "lighthouse", "concert", "canal", "skyisland"],
+        Desi => &["ghats"],
+        Anime | Game => &[],
+    }
+}
+fn goes(k: Kind, look: usize) -> bool {
+    looks(k).contains(&LOOKS[look].0) || mixes::theme_of(look).is_some_and(|t| match mixes::about(t) {
+        Family::Game if k == Game => true,
+        Family::Anime if k == Anime => true,
+        _ => themes(k).contains(&mixes::called(t)),
+    })
+}
 /// What the songs of somebody are about, if that has looks of its own. Each of these goes with one kind only.
 pub fn theme(likes: &Likes) -> Option<Family> {
     let much = |n: &str| find(n).map_or(0.0, |i| likes[i]);
@@ -125,7 +148,7 @@ fn likes(genres: &[(String, u64)]) -> Likes {
     let most = all.iter().map(|a| a.1).max().unwrap_or(1).max(1) as f32;
     let mut to = NONE;
     for (k, n) in all {
-        for (_, to) in LOOKS.iter().zip(&mut to).filter(|(l, _)| looks(k).contains(&l.0)) {
+        for (_, to) in to.iter_mut().enumerate().filter(|(l, _)| goes(k, *l)) {
             *to = to.max(n as f32 / most);
         }
     }
@@ -142,18 +165,18 @@ pub fn artist(artist: &str, album: &str) -> Option<String> {
     (!nobody && name.chars().count() <= 100 && (topic.is_some() || !album.trim().is_empty())).then(|| name.into())
 }
 /// The name as it is, and the first of several if nobody has that one.
-fn names(name: &str) -> Vec<&str> {
+pub fn names(name: &str) -> Vec<&str> {
     let first = [", ", "; ", " & ", " / ", " x ", " feat. ", " ft. ", " with "].iter().filter_map(|s| name.find(s)).min().map(|i| name[..i].trim());
     [Some(name), first.filter(|f| !f.is_empty())].into_iter().flatten().collect()
 }
-fn plain(name: &str) -> String {
+pub fn plain(name: &str) -> String {
     let p: String = name.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
     if p.is_empty() { name.trim().to_lowercase() } else { p }
 }
 fn question(name: &str) -> String {
     let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
     let q = format!("artist:\"{quoted}\" OR alias:\"{quoted}\"");
-    let safe: String = q.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let safe = update::safe(&q);
     #[cfg(feature = "shots")]
     if let Ok(at) = std::env::var("TYTO_GENRES") {
         return format!("{at}/artist?query={safe}&limit=5&fmt=json");
@@ -278,7 +301,7 @@ pub fn follow(rx: Receiver<String>, tell: impl Fn(String, Likes)) {
 
 #[cfg(test)]
 pub fn all_kinds() -> Vec<(String, Likes)> {
-    KINDS.iter().map(|k| (format!("{k:?}"), std::array::from_fn(|i| looks(*k).contains(&LOOKS[i].0) as u8 as f32))).collect()
+    KINDS.iter().map(|k| (format!("{k:?}"), std::array::from_fn(|i| goes(*k, i) as u8 as f32))).collect()
 }
 #[cfg(test)]
 mod tests {
@@ -300,6 +323,7 @@ mod tests {
     fn every_kind_has_looks_for_calm_and_for_wild_songs() {
         let free: Vec<usize> = crate::dj::of(0, false).collect();
         for k in KINDS {
+            assert!(themes(k).iter().all(|n| (0..mixes::THEMED).any(|t| mixes::called(t) == *n)), "{k:?}");
             for l in looks(k) {
                 let i = LOOKS.iter().position(|x| x.0 == *l).unwrap_or_else(|| panic!("{l} does not exist"));
                 assert!(crate::dj::of(0, true).any(|x| x == i), "{l} is only for one artist");

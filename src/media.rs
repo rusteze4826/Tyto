@@ -362,7 +362,9 @@ pub fn made_up(file: &str) -> Song {
     let title = if long { "Everything I Wanted to Tell You Before the Lights Came On" } else { "Lamps Along the Harbour" };
     let set = std::env::var("TYTO_EGG").map_or(0, |v| v.parse().unwrap_or(1));
     let title = std::env::var("TYTO_TITLE").unwrap_or(title.into());
-    Song { set, theme: None, title, artist: ["Night Ferry", "Lil Darkie", "Don Toliver"][set].into(), cover, playing: true, position: 74.0, duration: 212.0, at: Instant::now(), can_next: true, can_prev: true, can_seek: true, by: std::env::var("TYTO_BY").ok().map(Arc::from) }
+    let artist = std::env::var("TYTO_ARTIST").unwrap_or(["Night Ferry", "Lil Darkie", "Don Toliver"][set].into());
+    let duration = std::env::var("TYTO_LASTS").ok().and_then(|t| t.parse().ok()).unwrap_or(212.0);
+    Song { set, theme: None, title, artist, cover, playing: true, position: 74.0, duration, at: Instant::now(), can_next: true, can_prev: true, can_seek: true, by: std::env::var("TYTO_BY").ok().map(Arc::from) }
 }
 
 /// Writes down for a while what the ear makes of the music, to set its marks by real songs.
@@ -382,6 +384,34 @@ pub fn probe() -> i32 {
         for f in files {
             let pcm: Vec<f32> = std::fs::read(&f).unwrap_or_default().chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
             let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            // What leads up to the great moments, ten times a second: 16-bit samples.
+            if let Some(d) = std::env::var_os("TYTO_RISE") {
+                let pcm: Vec<f32> = std::fs::read(&f).unwrap_or_default().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
+                let (mut row, mut was) = (String::new(), [0; 2]);
+                crate::ear::hear(&pcm, 48000.0, |t, e| {
+                    let h = e.tell();
+                    if ((t * 50.0) as u32) % 5 == 0 || was != [h.parts, h.drops] {
+                        was = [h.parts, h.drops];
+                        row += &format!("{t:.2};{};{};{:.2};{}\n", h.parts, h.drops, h.tension, e.swell().map(|v| format!("{v:.1}")).join(";"));
+                    }
+                });
+                // And what there is to hear, to tell afterwards where they really were: the bass and all of it.
+                let (mut low, mut raw) = ((0f32, 0f32), String::new());
+                for c in pcm.chunks(4800) {
+                    let (mut a, mut b) = (0f32, 0f32);
+                    for v in c {
+                        low.0 += (v - low.0) * 0.0156;
+                        low.1 += (low.0 - low.1) * 0.0156;
+                        (a, b) = (a + low.1 * low.1, b + v * v);
+                    }
+                    raw += &format!("{:.1};{:.1}\n", 10.0 * (a / 4800.0).max(1e-9).log10(), 10.0 * (b / 4800.0).max(1e-9).log10());
+                }
+                let _ = std::fs::write(std::path::Path::new(&d).join(format!("{name}.raw")), raw);
+                let told: Vec<u8> = crate::ear::SWELLS.lock().unwrap().drain(..).flat_map(f32::to_le_bytes).collect();
+                let _ = std::fs::write(std::path::Path::new(&d).join(format!("{name}.f32")), told);
+                let _ = std::fs::write(std::path::Path::new(&d).join(name + ".csv"), row);
+                continue;
+            }
             // Every step of what was kept before, once more: 16-bit samples then.
             if let Some(d) = std::env::var_os("TYTO_ROWS") {
                 if f.extension().is_some_and(|e| e == "pcm") {
@@ -631,6 +661,11 @@ fn output(e: &IMMDeviceEnumerator) -> Result<IMMDevice> {
 /// So much later than here the sound is heard in wireless headphones, less the time that listening and drawing take. Windows
 /// does not know it: for these it says zero. A setting replaces it.
 const WIRELESS: u64 = 160;
+static BEHIND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// How many seconds after the player says so something is heard.
+pub fn behind() -> f32 {
+    BEHIND.load(Relaxed) as f32 / 1000.0
+}
 const ASK: Duration = Duration::from_secs(5);
 fn late(e: &IMMDeviceEnumerator) -> Duration {
     // Which way it is connected: BTHENUM and BTHLEENUM are wireless.
@@ -644,6 +679,19 @@ fn late(e: &IMMDeviceEnumerator) -> Duration {
         return Duration::ZERO;
     }
     Duration::from_millis(WIRELESS)
+}
+/// Whether somebody wants to know when there is a voice, and what was heard of it since they last asked.
+static SINGS: AtomicBool = AtomicBool::new(false);
+static VOICES: std::sync::Mutex<Vec<(Instant, f32)>> = std::sync::Mutex::new(Vec::new());
+/// Listens for a voice from now on, or no longer.
+pub fn listen_for_voices(on: bool) {
+    if SINGS.swap(on, Relaxed) && !on {
+        VOICES.lock().unwrap().clear();
+    }
+}
+/// When something was heard, and how much like singing it was, since the last time.
+pub fn voices() -> Vec<(Instant, f32)> {
+    std::mem::take(&mut *VOICES.lock().unwrap())
 }
 /// All channels as one. Headphones that pretend to have eight get music on two of them; the silent ones do not count.
 fn together(frame: &[f32]) -> f32 {
@@ -734,6 +782,7 @@ fn capture(me: u32, listens: bool) -> Result<()> {
         c.Start()?;
         let (mut ring, mut at, mut dance, mut fine) = (vec![0f32; N], 0, Dance::<BANDS>::default(), Dance::<BARS>::default());
         let (mut ear, mut song, mut last) = (Ear::default(), ANEW.load(Relaxed), Instant::now());
+        let mut voice: Option<crate::sing::Voice> = None;
         // What was heard and is not to be shown yet.
         let (mut past, mut late, mut asked) = (std::collections::VecDeque::<(Instant, Heard)>::new(), late(&e), Instant::now());
         let mut there = Presence { on: SOUNDS.load(Relaxed), other: 0.0 };
@@ -747,6 +796,23 @@ fn capture(me: u32, listens: bool) -> Result<()> {
                 let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
                 cap.GetBuffer(&mut p, &mut n, &mut flags, None, None)?;
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null();
+                if !listens || !SINGS.load(Relaxed) {
+                    voice = None;
+                } else {
+                    let (v, came) = (voice.get_or_insert_with(|| crate::sing::Voice::new(rate)), Instant::now());
+                    for i in 0..n as usize {
+                        let (l, r) = if silent { (0.0, 0.0) } else { let f = std::slice::from_raw_parts((p as *const f32).add(i * channels), channels); (f[0], f[(channels > 1) as usize]) };
+                        let clean = |v: f32| if v.is_finite() { v.clamp(-8.0, 8.0) } else { 0.0 };
+                        if let Some(sings) = v.hear(clean(l), clean(r)) {
+                            // All of a packet comes at once, but it did not sound at once.
+                            let ago = Duration::from_secs_f32((n as usize - i) as f32 / rate + crate::sing::LAG);
+                            let mut all = VOICES.lock().unwrap();
+                            if all.len() < 500 {
+                                all.extend(came.checked_sub(ago).map(|t| (t, sings)));
+                            }
+                        }
+                    }
+                }
                 for i in 0..n as usize {
                     ring[at] = if silent { 0.0 } else { together(std::slice::from_raw_parts((p as *const f32).add(i * channels), channels)) };
                     loudest = loudest.max(ring[at].abs());
@@ -790,6 +856,7 @@ fn capture(me: u32, listens: bool) -> Result<()> {
             if LISTENING.load(Relaxed) == me {
                 if asked.elapsed() > ASK {
                     (late, asked) = (self::late(&e), Instant::now());
+                    BEHIND.store(late.as_millis() as u32, Relaxed);
                 }
                 told_ = Heard { bands, bars, ..ear.tell() };
                 past.push_back((last, told_));

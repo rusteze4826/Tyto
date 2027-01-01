@@ -15,6 +15,8 @@ pub enum Is {
     Share,
     /// Pictures a second.
     Rate,
+    /// Lines of a picture.
+    Lines,
     /// So many of something.
     Count,
 }
@@ -59,6 +61,7 @@ dials! {
     ROUND "Round" "RGB colours go round in" "One time through all colours, in fullscreen with RGB." Time 30000 [8000, 15000, 30000, 60000, 120000];
     LATE "Late" "Light after the sound" "Sound reaches wireless headphones a little late. Automatic waits for those; change it if the beat and the light do not meet." Time 4294967295 [EVER, 0, 50, 100, 150, 200, 250, 300, 400, 500];
     RATE "Rate" "Pictures a second" "Automatic is smooth on every screen and easy on the battery. More takes more of the graphics chip." Rate 0 [30, 60, 0, 120, EVER];
+    DETAIL "Detail" "Detail" "Fine and 4K paint every scene with many more dots, sharper edges and a richer glow, also on a smaller screen. Each scene gets as fine as the graphics chip manages, and that takes far more of it." Lines 0 [0, 1080, 2160];
 }
 
 impl Dial {
@@ -117,6 +120,9 @@ fn say(is: Is, v: u32) -> String {
         (Is::Share, _) => format!("{v}%"),
         (Is::Rate, 0) => "automatic".into(),
         (Is::Rate, EVER) => "all of them".into(),
+        (Is::Lines, 0) => "normal".into(),
+        (Is::Lines, 2160) => "4K".into(),
+        (Is::Lines, _) => "fine".into(),
         (Is::Rate | Is::Count, _) => v.to_string(),
     }
 }

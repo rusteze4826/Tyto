@@ -70,6 +70,7 @@ pub enum Switch {
     Keys,
     Rgb,
     Vinyl,
+    Card,
 }
 #[derive(Clone)]
 pub enum Job {

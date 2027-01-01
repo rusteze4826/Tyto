@@ -8,6 +8,7 @@ mod boot;
 mod brain;
 mod cards;
 mod cast;
+mod chorus;
 #[cfg(feature = "shots")]
 mod check;
 mod corner;
@@ -28,6 +29,7 @@ mod library;
 mod light;
 mod look;
 mod media;
+mod mixes;
 mod music;
 mod names;
 mod pages;
@@ -38,7 +40,9 @@ mod restart;
 mod rig;
 mod scout;
 mod setup;
+mod sing;
 mod slider;
+mod swell;
 mod sorter;
 mod startup;
 mod state;
@@ -51,7 +55,9 @@ mod update;
 mod watch;
 mod wheel;
 mod companion;
+mod verse;
 mod wish;
+mod words;
 
 use pages::Page;
 use windows::Win32::UI::HiDpi::*;
@@ -69,7 +75,7 @@ fn main() {
     fault::listen(match word(0) {
         Some("--watch") => "watcher",
         Some("--desk") => "wheel",
-        Some("--music") => "music",
+        Some("--music" | "--card") => "music",
         Some("--look") => "look",
         Some("--check") => "check",
         _ => "panel",
@@ -78,10 +84,14 @@ fn main() {
         (Some("--watch"), _) => watch::run().is_err() as i32,
         (Some("--desk"), _) => wheel::run().is_err() as i32,
         (Some("--music"), _) => music::run().is_err() as i32,
+        (Some("--card"), _) => {
+            light::keep_awake();
+            0
+        }
         #[cfg(feature = "shots")]
         (Some("--hear"), _) => media::probe(),
         #[cfg(feature = "shots")]
-        (Some("--light"), Some(to)) => if std::env::var_os("TYTO_EDGES").is_some() { light::edges(to) } else if std::env::var_os("TYTO_MAKE").is_some() { light::making(to) } else if std::env::var_os("TYTO_FEEL").is_some() { light::feel(to) } else { light::pictures(to) }.is_err() as i32,
+        (Some("--light"), Some(to)) => if std::env::var_os("TYTO_STEPS").is_some() { light::steps(to) } else if std::env::var_os("TYTO_EDGES").is_some() { light::edges(to) } else if std::env::var_os("TYTO_MAKE").is_some() { light::making(to) } else if std::env::var_os("TYTO_FEEL").is_some() { light::feel(to) } else { light::pictures(to) }.is_err() as i32,
         (Some("--look"), _) => {
             scout::run();
             0

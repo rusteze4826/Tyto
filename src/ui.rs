@@ -52,6 +52,11 @@ pub enum Act {
     Reset(&'static [&'static Dial]),
     /// How lively all of it is.
     Mood(usize),
+    /// Whether the words of the songs are shown in fullscreen, and where; and where the player is there.
+    Lyrics(usize),
+    Seat(usize),
+    /// Which scenes there are to see.
+    Scenes(usize),
     /// Everything starts anew.
     Again,
     /// The page of Smooth.

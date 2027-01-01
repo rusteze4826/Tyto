@@ -90,10 +90,11 @@ pub fn part(i: usize) -> &'static Part {
     &ALL.get_or_init(|| {
         (0..N).map(|i| {
             let (name, is) = LOOKS[i];
-            let rich = if RICH.contains(&name) { 0.24 } else { 0.0 };
+            let mix = crate::mixes::of(i);
+            let rich = if RICH.contains(&name) || mix.as_ref().is_some_and(|m| m.great()) { 0.24 } else { 0.0 };
             Part {
-                family: FAMILIES.iter().find(|f| f.1.contains(&name)).map_or(Light, |f| f.0),
-                wow: (0.72 * is[0] + rich + if crate::dj::room(i) { 0.08 } else { 0.0 }).clamp(0.0, 1.0),
+                family: mix.map_or_else(|| FAMILIES.iter().find(|f| f.1.contains(&name)).map_or(Light, |f| f.0), |m| m.family),
+                wow: (0.72 * is[0] + rich + if crate::dj::deep(i) { 0.08 } else { 0.0 }).clamp(0.0, 1.0),
                 other: OUT_OF.iter().find_map(|(room, edge)| if *room == name { find(edge) } else if *edge == name { find(room) } else { None }),
             }
         }).collect()
@@ -151,20 +152,32 @@ mod tests {
     use super::*;
     #[test]
     fn every_look_is_in_one_family() {
-        for (name, _) in LOOKS {
-            assert_eq!(FAMILIES.iter().filter(|f| f.1.contains(&name)).count(), 1, "{name}");
+        let drawn = &LOOKS[..crate::mixes::FIRST];
+        for (name, _) in drawn {
+            assert_eq!(FAMILIES.iter().filter(|f| f.1.contains(name)).count(), 1, "{name}");
         }
-        assert_eq!(FAMILIES.iter().map(|f| f.1.len()).sum::<usize>(), N);
+        assert_eq!(FAMILIES.iter().map(|f| f.1.len()).sum::<usize>(), drawn.len());
         for name in RICH.iter().chain(OUT_OF.iter().flat_map(|(a, b)| [a, b])) {
             assert!(find(name).is_some(), "{name}");
         }
+    }
+    /// So many as there should be, and so many of them in the manner of each of the two.
+    #[test]
+    fn there_are_enough_of_each() {
+        let of = |f: &dyn Fn(usize) -> bool| (0..N).filter(|i| f(*i)).count();
+        let (games, anime) = (of(&|i| part(i).family == Game), of(&|i| part(i).family == Anime));
+        let (his, race) = (of(&|i| crate::dj::akin(1, i)), of(&|i| crate::dj::akin(2, i)));
+        println!("LOOKS {N}: games {games}, anime {anime}, others {}, of which {his} his and {race} that album's", N - games - anime);
+        // Only what is a picture of its own counts, so these grow with every new one.
+        assert!(games >= 40 && anime >= 40 && N - games - anime >= 250 && his + race >= 100);
     }
     /// Each room has its light along the edges, which is for everybody and suits about the same music, and leads back to it.
     #[test]
     fn every_room_grows_out_of_a_light() {
         for i in (0..N).filter(|i| crate::dj::room(*i)) {
             let o = part(i).other.unwrap_or_else(|| panic!("{} grows out of nothing", LOOKS[i].0));
-            for set in (0..crate::dj::SETS).filter(|s| crate::dj::of(*s, true).any(|l| l == i)) {
+            // Some are for everybody although their light is only for his songs.
+            for set in (0..crate::dj::SETS).filter(|s| crate::dj::of(*s, true).any(|l| l == i) && (crate::dj::akin(*s, i) || !crate::dj::akin(1, i) && !crate::dj::akin(2, i))) {
                 assert!(crate::dj::of(set, false).any(|l| l == o), "{} cannot be seen on the desktop", LOOKS[o].0);
             }
             assert!((LOOKS[i].1[0] - LOOKS[o].1[0]).abs() < 0.25, "{} and {}", LOOKS[i].0, LOOKS[o].0);

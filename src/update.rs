@@ -95,7 +95,11 @@ impl Drop for Net {
 pub fn get(url: &str, most: usize) -> std::result::Result<(u32, Vec<u8>), String> {
     get_as("Tyto", url, most)
 }
-/// `who`: what it says it is.
+/// A text as part of an address.
+pub fn safe(t: &str) -> String {
+    t.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+/// The same as `get`. `who`: what it says it is.
 pub fn get_as(who: &str, url: &str, most: usize) -> std::result::Result<(u32, Vec<u8>), String> {
     let failed = || format!("the connection failed ({}).", unsafe { GetLastError() }.0);
     let (safe, rest) = match url.split_once("://") {

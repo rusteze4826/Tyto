@@ -199,6 +199,11 @@ pub fn now() -> u64 {
     let t = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
     (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
 }
+/// The folder for music, as Windows has it.
+pub fn music() -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Music, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    unsafe { SHGetKnownFolderPath(&FOLDERID_Music, KF_FLAG_DEFAULT, None) }.map(from_pwstr).ok().filter(|s| !s.is_empty()).map(Into::into)
+}
 /// Starts this program again for another job, at normal priority even when this process runs at a lower one.
 pub fn again(words: &[&str], priority: PROCESS_CREATION_FLAGS) {
     use std::os::windows::process::CommandExt;

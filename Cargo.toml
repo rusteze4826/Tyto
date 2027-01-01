@@ -3,7 +3,7 @@ members = ["smooth/shapes", "smooth/motion", "smooth/compose", "link"]
 
 [package]
 name = "tyto"
-version = "6.2.0"
+version = "6.5.0"
 edition = "2021"
 
 [[bin]]

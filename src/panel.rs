@@ -411,6 +411,18 @@ impl Panel {
                 crate::wish::feel_like(i);
                 self.kept();
             }
+            Act::Lyrics(i) => {
+                crate::cards::lyrics(i);
+                self.kept();
+            }
+            Act::Scenes(i) => {
+                crate::state::edit(|v| v[crate::music::SCENES] = crate::music::KINDS[i.min(3)].into());
+                self.kept();
+            }
+            Act::Seat(i) => {
+                crate::state::edit(|v| v[crate::music::SEAT] = ["middle", "corner"][i.min(1)].into());
+                self.kept();
+            }
             Act::Again => {
                 crate::tray::again();
                 return self.close();

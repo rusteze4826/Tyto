@@ -67,6 +67,10 @@ impl Gfx {
     pub fn d3d(&self) -> ID3D11Device {
         self.d3d.borrow().clone()
     }
+    /// Tyto: and for text in their pictures.
+    pub fn d2d(&self) -> ID2D1Device {
+        self.device.borrow().clone()
+    }
     /// Only what is needed to measure text.
     pub fn fonts() -> Result<Shared> {
         unsafe { Shared::new(&D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?) }

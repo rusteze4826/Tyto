@@ -8,6 +8,7 @@ use smooth_compose::*;
 use smooth_motion::Spring;
 use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::rect;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 use windows::core::*;
@@ -202,5 +203,65 @@ mod tests {
     #[test]
     fn it_gives_but_never_far() {
         assert!(give(20.0) > 1.0 && give(5000.0) <= GIVE && give(-20.0) == -give(20.0));
+    }
+}
+
+/// How far the ring reaches beyond the picture it goes around.
+pub const AROUND: f32 = 5.0;
+const LINE: f32 = 2.5;
+
+/// How far the song is, as a line around the small cover: from the middle of its top once around, clockwise. It is moved
+/// only when that can be seen, so it costs nothing in between.
+pub struct Ring {
+    pub visual: ShapeVisual,
+    geo: CompositionRoundedRectangleGeometry,
+    tint: CompositionColorBrush,
+    /// How long the line is, and where it was drawn last.
+    long: f32,
+    at: Cell<f32>,
+}
+impl Ring {
+    /// Around a picture `wide` on each side whose corners are `round`.
+    pub fn new(gfx: &Rc<Gfx>, wide: f32, round: f32, s: f32, pal: &Palette) -> Result<Ring> {
+        let c = &gfx.compositor;
+        let visual = c.CreateShapeVisual()?;
+        let two = |v: f32| Vector2 { X: v, Y: v };
+        visual.SetSize(two((wide + 2.0 * AROUND) * s))?;
+        visual.SetOpacity(0.0)?;
+        let tint = c.CreateColorBrushWithColor(ui_color(pal.accent))?;
+        let (side, r) = (wide + 2.0 * AROUND - LINE, round + AROUND - LINE / 2.0);
+        let one = |b: &CompositionColorBrush| -> Result<CompositionRoundedRectangleGeometry> {
+            let geo = c.CreateRoundedRectangleGeometry()?;
+            geo.SetOffset(two(LINE / 2.0 * s))?;
+            geo.SetSize(two(side * s))?;
+            geo.SetCornerRadius(two(r * s))?;
+            let shape = c.CreateSpriteShapeWithGeometry(&geo)?;
+            shape.SetStrokeThickness(LINE * s)?;
+            shape.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+            shape.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+            shape.SetStrokeBrush(b)?;
+            visual.Shapes()?.Append(&shape)?;
+            Ok(geo)
+        };
+        one(&c.CreateColorBrushWithColor(ui_color(pal.track))?)?;
+        let geo = one(&tint)?;
+        // Windows begins such a line where the upper left corner ends.
+        let long = 4.0 * (side - 2.0 * r) + std::f32::consts::TAU * r;
+        geo.SetTrimOffset((side / 2.0 - r) / long)?;
+        geo.SetTrimEnd(0.0)?;
+        Ok(Ring { visual, geo, tint, long: long * s, at: Cell::new(-1.0) })
+    }
+    pub fn tint(&self, col: Color, pal: &Palette) -> Result<()> {
+        self.tint.SetColor(ui_color(if pal.dark { col.mix(Color::WHITE, 0.25) } else { col.mix(Color::BLACK, 0.10) }))
+    }
+    /// Goes with the song, and glides when it jumps.
+    pub fn go(&self, to: f32, on: Option<Spring>, still: bool) -> Result<()> {
+        let (to, was) = (to.clamp(0.0, 1.0), self.at.get());
+        if (to - was).abs() * self.long < 0.4 {
+            return Ok(());
+        }
+        self.at.set(to);
+        let jump = was >= 0.0 && !still && (to - was).abs() > 0.02;
+        go(&self.geo, h!("TrimEnd"), None, to, on.filter(|_| jump), Duration::ZERO)
     }
 }
