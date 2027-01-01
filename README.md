@@ -2,7 +2,7 @@
 
 Keeps your graphics card's memory for games, on any gaming laptop with Windows. Named after the genus of the barn owl.
 
-**[Download Tyto-Setup.exe](https://github.com/rusteze4826/Tyto/releases/latest/download/Tyto-Setup.exe)** &nbsp;·&nbsp; only want the music light? See [Tyto Visualizer](https://github.com/rusteze4826/Tyto-Visualizer).
+**[Download Tyto-Setup.exe](https://github.com/rusteze4826/Tyto/releases/latest/download/Tyto-Setup.exe)**
 
 ## What it does
 
